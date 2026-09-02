@@ -995,18 +995,60 @@ ui <- dashboardPage(
               tags$span(class = "btn btn-default disabled",
                         style = "flex: 1 1 180px; pointer-events: none; opacity: 0.65;",
                         icon("book"), " User Manual ", tags$small("(Coming Soon)")),
-              tags$span(class = "btn btn-default disabled",
-                        style = "flex: 1 1 180px; pointer-events: none; opacity: 0.65;",
-                        icon("video"), " Video Tutorials ", tags$small("(Coming Soon)")),
               tags$a(href = "mailto:support@bioeq.com",
                      class = "btn btn-warning", style = "flex: 1 1 180px;",
                      icon("envelope"), " Contact Support"),
+              # Force the two CSV templates onto their own row together,
+              # regardless of container width.
+              div(style = "flex-basis: 100%; height: 0;"),
               downloadButton("download_template", "CSV Template (Concentration-Time)",
                               class = "btn btn-outline-primary",
                               style = "flex: 1 1 220px;"),
               downloadButton("download_pk_template", "CSV Template (PK Parameters)",
                               class = "btn btn-outline-primary",
                               style = "flex: 1 1 220px;")
+            )
+          )
+        ),
+
+        # Tutorials - self-guided SOP-style practice workflows, separate from
+        # both the CSV templates above (empty, structure-only) and the
+        # Validation module's reference datasets (used to prove BioEQ's math
+        # matches published software, not for practice). Housed under
+        # docs/tutorials/, served via the "docs" resource path set up above.
+        #
+        # Each guide button downloads a self-contained copy of that tutorial's
+        # HTML with every screenshot inlined as a base64 data URI (see the
+        # embed script used to generate it) - a real file download (not
+        # in-app navigation) that still opens correctly on its own, with no
+        # dependency on a screenshots/ folder traveling alongside it. If a
+        # tutorial's source HTML is edited, regenerate its standalone bundle
+        # before shipping.
+        fluidRow(
+          box(
+            title = "Tutorials",
+            status = "info",
+            solidHeader = TRUE,
+            width = 12,
+            p("Self-guided practice workflows with a step-by-step guide.",
+              style = "color: #5b6270; font-size: 13px; margin-bottom: 10px;"),
+            div(style = "display: flex; flex-wrap: wrap; gap: 10px;",
+              tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
+                     download = "BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
+                     class = "btn btn-info", style = "flex: 1 1 260px;",
+                     icon("graduation-cap"), " Tutorial 1: 2x2 Crossover Guide"),
+              tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial1_2x2_Crossover_Data.csv",
+                     download = "BioEQ_Tutorial1_2x2_Crossover_Data.csv",
+                     class = "btn btn-outline-info", style = "flex: 1 1 220px;",
+                     icon("download"), " Tutorial 1 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial_2_Parallel_Guide.html",
+                     download = "BioEQ_Tutorial_2_Parallel_Guide.html",
+                     class = "btn btn-info", style = "flex: 1 1 260px;",
+                     icon("graduation-cap"), " Tutorial 2: Parallel Design Guide"),
+              tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial2_Parallel_Data.csv",
+                     download = "BioEQ_Tutorial2_Parallel_Data.csv",
+                     class = "btn btn-outline-info", style = "flex: 1 1 220px;",
+                     icon("download"), " Tutorial 2 Dataset (CSV)")
             )
           )
         ),
@@ -1023,13 +1065,27 @@ ui <- dashboardPage(
             if (file.exists(.bioeq_readme_path)) {
               readme_lines <- readLines(.bioeq_readme_path, warn = FALSE)
               start_idx <- which(grepl("^##\\s+Data Format", readme_lines))[1]
-              if (!is.na(start_idx)) {
-                shiny::markdown(readme_lines[start_idx:length(readme_lines)])
+              readme_lines <- if (!is.na(start_idx)) {
+                readme_lines[start_idx:length(readme_lines)]
               } else {
                 # Heading not found (README restructured) - show the whole
                 # thing rather than silently show nothing.
-                shiny::markdown(readme_lines)
+                readme_lines
               }
+              # Drop the "License", "Authors", and "Documentation" sections
+              # (repo-facing boilerplate, not useful once a user is already
+              # in the app) - each runs from its "##" heading to the next
+              # "##" heading or end of file.
+              heading_idx <- which(grepl("^##\\s", readme_lines))
+              drop <- logical(length(readme_lines))
+              for (h in heading_idx) {
+                if (grepl("^##\\s+(License|Authors|Documentation)\\s*$", readme_lines[h])) {
+                  next_h <- heading_idx[heading_idx > h]
+                  end <- if (length(next_h) > 0) min(next_h) - 1 else length(readme_lines)
+                  drop[h:end] <- TRUE
+                }
+              }
+              shiny::markdown(readme_lines[!drop])
             } else {
               p(class = "text-muted", "README.md not found.")
             }
