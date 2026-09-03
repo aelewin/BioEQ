@@ -59,10 +59,10 @@ perform_nca_analysis <- function(data, id_cols = c("subject", "treatment"),
       1  # Default dose value
     }
     
-    # Calculate PK parameters - PKNCA-backed engine (2026-08 migration;
-    # see R/nca_pknca.R header for rationale). calculate_pk_parameters()
-    # (the original hand-written implementation) is retained below,
-    # unused, only as a documented reference of the prior behavior.
+    # Calculate PK parameters - PKNCA-backed engine (2026-08 migration; see
+    # R/nca_pknca.R header for rationale). The original hand-written
+    # calculate_pk_parameters() implementation this replaced has since been
+    # removed from the codebase.
     pk_params <- calculate_pk_parameters_pknca(
       time = group_data[[time_col]],
       conc = group_data[[conc_col]],

@@ -30,12 +30,6 @@ Statistical analysis using linear models
 - `run_anova_analysis()`: ANOVA for crossover designs
 - `extract_anova_results()`: Format ANOVA output
 
-#### `statistics.R`
-Statistical utility functions
-- `geometric_mean()`: Calculate geometric means
-- `calculate_cv()`: Coefficient of variation
-- `calculate_mse()`: Mean squared error
-
 #### `carryover_detection.R`
 Carryover effect assessment
 - `detect_carryover()`: ICH M13A compliant detection

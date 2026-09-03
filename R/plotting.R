@@ -514,6 +514,33 @@ plot_concentration_time_static <- function(data, log_scale = FALSE, individual =
   return(p)
 }
 
+#' Nice tick positions for a natural-log-transformed Plotly axis
+#'
+#' Plotly's built-in axis type="log" is base-10 and cannot be switched to
+#' natural log, so a true natural-log axis has to be built by hand: the data
+#' is transformed with log() and plotted on a linear axis, with tick marks
+#' placed at ln(nice round concentration values) and labeled with those
+#' original values. Candidate ticks follow the usual 1/2/5 x 10^k spacing.
+#'
+#' @param pos_vals Numeric vector of positive (>0) concentration values.
+#' @return list(tickvals, ticktext) for a plotly yaxis.
+.nice_log_axis_ticks <- function(pos_vals) {
+  pos_vals <- pos_vals[!is.na(pos_vals) & pos_vals > 0]
+  if (length(pos_vals) == 0) {
+    return(list(tickvals = numeric(0), ticktext = character(0)))
+  }
+  rng <- range(pos_vals)
+  lo_exp <- floor(log10(rng[1]))
+  hi_exp <- ceiling(log10(rng[2]))
+  candidates <- sort(unique(as.vector(outer(c(1, 2, 5), 10^(lo_exp:hi_exp)))))
+  candidates <- candidates[candidates >= rng[1] / 10 & candidates <= rng[2] * 10]
+  if (length(candidates) == 0) candidates <- signif(rng, 2)
+  list(
+    tickvals = log(candidates),
+    ticktext = formatC(candidates, format = "fg", digits = 4, big.mark = ",")
+  )
+}
+
 #' Plot concentration-time profile (interactive plotly version)
 #'
 #' @param data Data frame with Time, Concentration, Subject, and Treatment columns
@@ -528,6 +555,14 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
   # Does data have per-replicate period labels (T1/T2/R1/R2)?
   has_tp <- "TreatmentPeriod" %in% names(data) && !all(is.na(data$TreatmentPeriod))
 
+  # Plotly's axis type="log" is base-10 and errors/blanks out on a y=0 point
+  # (log10(0) = -Inf). For a genuine natural-log axis we transform the data
+  # ourselves with ln() and lay it out on a linear axis with hand-placed
+  # tick labels instead - see the yaxis block below. Non-positive
+  # concentrations (predose/BLQ = 0) become NA, which Plotly renders as a
+  # gap in the line rather than an error - the intended "cut off" behavior.
+  to_log <- function(y) ifelse(!is.na(y) & y > 0, log(y), NA_real_)
+
   # Start with empty plotly object
   p <- plot_ly()
 
@@ -536,6 +571,7 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
       # Replicate design: one trace per (subject, TreatmentPeriod), colored distinctly
       all_subs <- unique(data$Subject)
       all_tps  <- sort(unique(data$TreatmentPeriod[!is.na(data$TreatmentPeriod)]))
+      legend_shown_tp <- character(0)
 
       for (subj in all_subs) {
         for (tp in all_tps) {
@@ -546,22 +582,25 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
           if (nrow(subj_data) > 0) {
             color_val <- unname(BIOEQ_COLORS[tp])
             if (is.na(color_val)) color_val <- "#888888"
+            show_this <- !(tp %in% legend_shown_tp)
+            if (show_this) legend_shown_tp <- c(legend_shown_tp, tp)
 
             p <- p %>% add_trace(
               x = subj_data$Time,
-              y = subj_data$Concentration,
+              y = if (log_scale) to_log(subj_data$Concentration) else subj_data$Concentration,
               type = "scatter", mode = "lines+markers",
               line   = list(color = color_val, width = 1),
               marker = list(color = color_val, size  = 4),
               opacity = 0.4,
               name = tp,
               legendgroup = tp,
-              showlegend = (subj == all_subs[1]),
+              showlegend = show_this,
+              customdata = subj_data$Concentration,
               hovertemplate = paste0(
                 "<b>Subject:</b> ", subj, "<br>",
                 "<b>Period:</b> ",  tp, "<br>",
                 "<b>Time:</b> %{x}<br>",
-                "<b>Concentration:</b> %{y}<br>",
+                "<b>Concentration:</b> %{customdata}<br>",
                 "<extra></extra>"
               )
             )
@@ -569,29 +608,39 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
         }
       }
     } else {
-      # 2x2x2: original Treatment-based coloring
+      # 2x2x2 / parallel: original Treatment-based coloring. The legend
+      # should show one entry per treatment group ("Test"/"Reference"), not
+      # per subject - track which forms have been shown yet rather than
+      # keying off "the first subject in the whole dataset", which silently
+      # drops the legend entry for a treatment group whose first subject
+      # (in Subject order) doesn't happen to include that treatment - always
+      # true for a parallel design, where each subject has only one arm.
+      legend_shown <- character(0)
       for (subj in unique(data$Subject)) {
         for (form in unique(data$Treatment)) {
           subj_data <- data[data$Subject == subj & data$Treatment == form, ]
           if (nrow(subj_data) > 0) {
             color_val <- unname(BIOEQ_COLORS[form])
             if (is.na(color_val)) color_val <- "#1F78B4"
+            show_this <- !(form %in% legend_shown)
+            if (show_this) legend_shown <- c(legend_shown, form)
 
             p <- p %>% add_trace(
               x = subj_data$Time,
-              y = subj_data$Concentration,
+              y = if (log_scale) to_log(subj_data$Concentration) else subj_data$Concentration,
               type = "scatter", mode = "lines+markers",
               line   = list(color = color_val, width = 1),
               marker = list(color = color_val, size  = 4),
               opacity = 0.4,
-              name = paste(form, "- Subject", subj),
+              name = form,
               legendgroup = form,
-              showlegend = (subj == unique(data$Subject)[1]),
+              showlegend = show_this,
+              customdata = subj_data$Concentration,
               hovertemplate = paste0(
                 "<b>Subject:</b> ", subj, "<br>",
                 "<b>Treatment:</b> ", form, "<br>",
                 "<b>Time:</b> %{x}<br>",
-                "<b>Concentration:</b> %{y}<br>",
+                "<b>Concentration:</b> %{customdata}<br>",
                 "<extra></extra>"
               )
             )
@@ -625,16 +674,17 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
 
       p <- p %>% add_trace(
         x = form_data$NominalTime,
-        y = form_data$Mean_Conc,
+        y = if (log_scale) to_log(form_data$Mean_Conc) else form_data$Mean_Conc,
         type = "scatter", mode = "lines+markers",
         line   = list(color = color_val, width = 3),
         marker = list(color = color_val, size  = 8),
         name = paste("Mean", form),
         legendgroup = paste("mean", form),
+        customdata = form_data$Mean_Conc,
         hovertemplate = paste0(
           "<b>Treatment:</b> ", form, "<br>",
           "<b>Time:</b> %{x}<br>",
-          "<b>Mean Concentration:</b> %{y:.3f}<br>",
+          "<b>Mean Concentration:</b> %{customdata:.3f}<br>",
           "<b>N:</b> %{text}<br>",
           "<extra></extra>"
         ),
@@ -650,6 +700,26 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
   
   y_title <- if (log_scale) paste0(gsub(" \\(.*\\)", "", concentration_label), " (natural log scale)") else concentration_label
 
+  yaxis_config <- if (log_scale) {
+    ticks <- .nice_log_axis_ticks(data$Concentration)
+    list(
+      title = y_title,
+      type = "linear",
+      tickmode = "array",
+      tickvals = ticks$tickvals,
+      ticktext = ticks$ticktext,
+      showgrid = TRUE,
+      gridcolor = 'rgba(128,128,128,0.2)'
+    )
+  } else {
+    list(
+      title = y_title,
+      type = "linear",
+      showgrid = TRUE,
+      gridcolor = 'rgba(128,128,128,0.2)'
+    )
+  }
+
   p <- p %>% layout(
     title = list(
       text = "Concentration-Time Profiles",
@@ -660,12 +730,7 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
       showgrid = TRUE,
       gridcolor = 'rgba(128,128,128,0.2)'
     ),
-    yaxis = list(
-      title = y_title,
-      type = if (log_scale) "log" else "linear",
-      showgrid = TRUE,
-      gridcolor = 'rgba(128,128,128,0.2)'
-    ),
+    yaxis = yaxis_config,
     hovermode = "closest",
     legend = list(
       orientation = "h",

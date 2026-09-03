@@ -77,7 +77,7 @@ perform_be_analysis_by_type <- function(data, analysis_type = "ABE", design = "a
   results <- switch(analysis_type,
     "ABE" = perform_average_be(data, design, params),
     "RSABE" = perform_rsabe_placeholder(data, design, params),
-    "ABEL" = perform_abel_placeholder(data, design, params),
+    "ABEL" = perform_abel(data, design, params),
     # Default to ABE if unknown type
     perform_average_be(data, design, params)
   )
@@ -160,7 +160,7 @@ perform_rsabe_placeholder <- function(data, design = "auto", params = list()) {
       "../R/rsabe_analysis.R",
       file.path(getwd(), "R", "rsabe_analysis.R")
     )
-    
+
     sourced <- FALSE
     for (path in possible_paths) {
       if (file.exists(path)) {
@@ -169,7 +169,7 @@ perform_rsabe_placeholder <- function(data, design = "auto", params = list()) {
         break
       }
     }
-    
+
     if (!sourced) {
       stop("RSABE analysis module not found. Expected at: R/rsabe_analysis.R")
     }
@@ -189,7 +189,7 @@ perform_rsabe_placeholder <- function(data, design = "auto", params = list()) {
 #' @param params Analysis parameters (including abel_method: "A" or "B")
 #' @return ABEL analysis results
 #' @export
-perform_abel_placeholder <- function(data, design = "auto", params = list()) {
+perform_abel <- function(data, design = "auto", params = list()) {
   
   # Derive replicateBE method from ANOVA model selection
   # Fixed Effects → Method A (linear model)

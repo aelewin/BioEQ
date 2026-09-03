@@ -162,9 +162,8 @@ tryCatch({
 .source_R("nca_functions.R")
 .source_R("nca_pknca.R")            # PKNCA-backed NCA engine
 .source_R("be_analysis.R")
-.source_R("rsabe_analysis.R")            # RSABE analysis (FDA linearized + ncTOST)
+.source_R("rsabe_analysis.R")        # RSABE analysis (FDA linearized + ncTOST)
 .source_R("simple_anova.R")              # Simple ANOVA using lm()
-.source_R("statistics.R")
 .source_R("utils.R")
 .source_R("missing_data_handling.R")     # Missing data for NCA
 .source_R("carryover_detection.R")
@@ -991,22 +990,25 @@ ui <- dashboardPage(
             status = "warning",
             solidHeader = TRUE,
             width = 12,
-            div(style = "display: flex; flex-wrap: wrap; gap: 10px;",
+            div(style = "display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;",
               tags$span(class = "btn btn-default disabled",
                         style = "flex: 1 1 180px; pointer-events: none; opacity: 0.65;",
                         icon("book"), " User Manual ", tags$small("(Coming Soon)")),
               tags$a(href = "mailto:support@bioeq.com",
                      class = "btn btn-warning", style = "flex: 1 1 180px;",
-                     icon("envelope"), " Contact Support"),
-              # Force the two CSV templates onto their own row together,
-              # regardless of container width.
-              div(style = "flex-basis: 100%; height: 0;"),
+                     icon("envelope"), " Contact Support")
+            ),
+            # CSV templates as a fixed 2-column grid, separate from the flex
+            # row above - always exactly 2 columns side by side, regardless
+            # of window width (a flex-wrap layout here would collapse to 1
+            # column on narrow viewports instead of staying 2-up).
+            div(style = "display: grid; grid-template-columns: 1fr 1fr; gap: 10px;",
               downloadButton("download_template", "CSV Template (Concentration-Time)",
                               class = "btn btn-outline-primary",
-                              style = "flex: 1 1 220px;"),
+                              style = "width: 100%; white-space: normal;"),
               downloadButton("download_pk_template", "CSV Template (PK Parameters)",
                               class = "btn btn-outline-primary",
-                              style = "flex: 1 1 220px;")
+                              style = "width: 100%; white-space: normal;")
             )
           )
         ),
@@ -1032,23 +1034,44 @@ ui <- dashboardPage(
             width = 12,
             p("Self-guided practice workflows with a step-by-step guide.",
               style = "color: #5b6270; font-size: 13px; margin-bottom: 10px;"),
-            div(style = "display: flex; flex-wrap: wrap; gap: 10px;",
+            # Fixed 2-column grid (guide | dataset), one row per tutorial -
+            # same rationale as the CSV Templates grid above: stays exactly
+            # 2 columns regardless of window width, instead of a flex-wrap
+            # layout where the guide/dataset pairing shifts unpredictably
+            # as items reflow.
+            div(style = "display: grid; grid-template-columns: 2fr 1fr; gap: 10px 14px; align-items: center;",
               tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
                      download = "BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
-                     class = "btn btn-info", style = "flex: 1 1 260px;",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
                      icon("graduation-cap"), " Tutorial 1: 2x2 Crossover Guide"),
               tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial1_2x2_Crossover_Data.csv",
                      download = "BioEQ_Tutorial1_2x2_Crossover_Data.csv",
-                     class = "btn btn-outline-info", style = "flex: 1 1 220px;",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
                      icon("download"), " Tutorial 1 Dataset (CSV)"),
               tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial_2_Parallel_Guide.html",
                      download = "BioEQ_Tutorial_2_Parallel_Guide.html",
-                     class = "btn btn-info", style = "flex: 1 1 260px;",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
                      icon("graduation-cap"), " Tutorial 2: Parallel Design Guide"),
               tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial2_Parallel_Data.csv",
                      download = "BioEQ_Tutorial2_Parallel_Data.csv",
-                     class = "btn btn-outline-info", style = "flex: 1 1 220px;",
-                     icon("download"), " Tutorial 2 Dataset (CSV)")
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 2 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_3_missing_data/BioEQ_Tutorial_3_Missing_Data_Guide.html",
+                     download = "BioEQ_Tutorial_3_Missing_Data_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 3: Missing Data Guide"),
+              tags$a(href = "docs/tutorials/tutorial_3_missing_data/BioEQ_Tutorial3_2x2_MissingData.csv",
+                     download = "BioEQ_Tutorial3_2x2_MissingData.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 3 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_4_carryover/BioEQ_Tutorial_4_Carryover_Guide.html",
+                     download = "BioEQ_Tutorial_4_Carryover_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 4: Carryover Guide"),
+              tags$a(href = "docs/tutorials/tutorial_4_carryover/BioEQ_Tutorial4_Carryover_Data.csv",
+                     download = "BioEQ_Tutorial4_Carryover_Data.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 4 Dataset (CSV)")
             )
           )
         ),
@@ -1085,7 +1108,7 @@ ui <- dashboardPage(
                   drop[h:end] <- TRUE
                 }
               }
-              shiny::markdown(readme_lines[!drop])
+              div(class = "app-info-readme", shiny::markdown(readme_lines[!drop]))
             } else {
               p(class = "text-muted", "README.md not found.")
             }

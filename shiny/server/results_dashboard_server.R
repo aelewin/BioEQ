@@ -649,7 +649,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
   # NOTE: replicateBE's own `Method` column is unreliable for distinguishing
   # A vs B — the installed package version returns "A" even when method.B()
   # was called (contradicts its documented "B-<option>" format). Use our own
-  # anova_method field (set directly by perform_abel_placeholder()) instead.
+  # anova_method field (set directly by perform_abel()) instead.
   is_method_a <- identical(param_result$anova_method, "lm")
 
   # replicateBE::method.A()/method.B() name the acceptance-limit columns
@@ -1752,16 +1752,32 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       }
       
       carryover_data <- carryover_results()
-      n_flagged <- nrow(carryover_data$flagged_subjects)
-      n_total <- nrow(carryover_data$carryover_data)
+      # "Detected" = any subject/period with a real (non-zero, non-BLQ)
+      # pre-dose concentration - i.e. actual carryover signal - regardless
+      # of whether it exceeds the exclusion threshold. This must always be
+      # reported. "Flagged"/excluded is a narrower subset: only subjects
+      # whose carryover *exceeds* the threshold get excluded from the BE
+      # analysis. Conflating the two (reporting only flagged subjects here)
+      # silently hides a real, sub-threshold carryover finding from the
+      # on-screen summary - it should only ever change what gets excluded,
+      # never what gets reported.
+      full_details <- carryover_data$carryover_data
+      detected_details <- if (!is.null(full_details) && nrow(full_details) > 0) {
+        full_details[!is.na(full_details$`% of Cmax`) & full_details$`% of Cmax` > 0, ]
+      } else {
+        full_details[0, ]
+      }
+      n_detected <- nrow(detected_details)
+      n_total <- nrow(full_details)
       threshold_percent <- carryover_data$threshold * 100
-      
+
       # Determine which subjects were actually excluded from analysis
       # Check if subjects with carryover are present in the NCA results
+      n_flagged <- nrow(carryover_data$flagged_subjects)
       actually_excluded_subjects <- character(0)
       if (n_flagged > 0 && !is.null(nca_results())) {
         flagged_subject_ids <- carryover_data$flagged_subjects$Subject
-        
+
         # Get subjects that are in NCA results
         nca_res <- nca_results()
         if (is.data.frame(nca_res)) {
@@ -1771,65 +1787,76 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         } else {
           analyzed_subjects <- character(0)
         }
-        
+
         # Subjects with carryover that are NOT in the analysis results were actually excluded
         actually_excluded_subjects <- flagged_subject_ids[!flagged_subject_ids %in% analyzed_subjects]
       }
-      
-      if (n_flagged == 0) {
+
+      if (n_detected == 0) {
         return(div(
           class = "alert alert-success",
           h5("✅ No Carryover Detected"),
-          p(paste0("Analysis of ", n_total, " subjects found no carryover exceeding ", 
-                   threshold_percent, "% threshold per ICH M13A guidelines."))
+          p(paste0("Analysis of ", n_total, " subjects found no detectable pre-dose carryover ",
+                   "(", threshold_percent, "% of Cmax exclusion threshold per ICH M13A guidelines)."))
         ))
       } else {
-        # Get detailed information about flagged subjects
-        flagged_details <- carryover_data$flagged_subjects
-        
-        # Create detailed subject information
-        subject_details <- lapply(1:nrow(flagged_details), function(i) {
-          row <- flagged_details[i, ]
+        # Create detailed subject information for every subject with a
+        # detected pre-dose signal, not just the ones over threshold.
+        subject_details <- lapply(1:nrow(detected_details), function(i) {
+          row <- detected_details[i, ]
+          over_threshold <- identical(row$Status, "EXCLUDE")
           excluded_status <- if (row$Subject %in% actually_excluded_subjects) {
             "EXCLUDED from BE analysis"
+          } else if (over_threshold) {
+            "Over threshold, INCLUDED in BE analysis"
           } else {
-            "INCLUDED in BE analysis"
+            paste0("Below ", threshold_percent, "% threshold, INCLUDED in BE analysis")
           }
-          
-          div(style = "margin: 8px 0; padding: 10px; background-color: #fff3cd; border-radius: 4px; border-left: 3px solid #ffc107;",
+          status_color <- if (row$Subject %in% actually_excluded_subjects) {
+            "#dc3545"
+          } else if (over_threshold) {
+            "#dc3545"
+          } else {
+            "#28a745"
+          }
+
+          div(style = paste0("margin: 8px 0; padding: 10px; border-radius: 4px; border-left: 3px solid ",
+                              if (over_threshold) "#ffc107" else "#adb5bd", ";",
+                              " background-color: ", if (over_threshold) "#fff3cd" else "#f8f9fa", ";"),
             tags$strong(paste0("Subject ", row$Subject, " (Period ", row$Period, "):")),
             br(),
-            paste0("Pre-dose: ", format(row$`Pre-dose Conc`, digits = 3, nsmall = 1), 
+            paste0("Pre-dose: ", format(row$`Pre-dose Conc`, digits = 3, nsmall = 1),
                    " | Cmax: ", format(row$Cmax, digits = 3, nsmall = 1),
                    " | ", format(row$`% of Cmax`, digits = 3, nsmall = 1), "% of Cmax"),
             br(),
-            tags$span(style = if (row$Subject %in% actually_excluded_subjects) "color: #dc3545; font-weight: bold;" else "color: #28a745; font-weight: bold;",
+            tags$span(style = paste0("color: ", status_color, "; font-weight: bold;"),
               excluded_status
             )
           )
         })
-        
+
         return(div(
           class = "alert alert-warning",
           h5("⚠️ Carryover Detected"),
-          p(paste0("Found carryover in ", n_flagged, " out of ", n_total, 
-                   " subjects (", round(n_flagged/n_total*100, 1), "%)."),
+          p(paste0("Found detectable carryover in ", n_detected, " out of ", n_total,
+                   " subjects (", round(n_detected/n_total*100, 1), "%)."),
             br(),
-            paste0("Threshold: ", threshold_percent, "% of Cmax from same period.")),
+            paste0("Exclusion threshold: ", threshold_percent, "% of Cmax from same period — ",
+                   "only subjects above this are removed from the BE analysis.")),
           br(),
-          tags$strong("Affected Subjects:"),
+          tags$strong("Subjects with detected carryover:"),
           div(style = "margin-top: 10px;", subject_details),
           br(),
           if (length(actually_excluded_subjects) > 0) {
             div(style = "margin-top: 10px; padding: 8px; background-color: #f8d7da; border-radius: 4px; color: #721c24;",
-              tags$strong("Note: "), 
+              tags$strong("Note: "),
               paste0(length(actually_excluded_subjects), " subject(s) with carryover were excluded from bioequivalence analysis: ",
                      paste(actually_excluded_subjects, collapse = ", "))
             )
           } else {
             div(style = "margin-top: 10px; padding: 8px; background-color: #d4edda; border-radius: 4px; color: #155724;",
-              tags$strong("Note: "), 
-              "Subjects with carryover were flagged but included in bioequivalence analysis."
+              tags$strong("Note: "),
+              "No subject's carryover exceeded the exclusion threshold; all subjects were included in the bioequivalence analysis."
             )
           }
         ))

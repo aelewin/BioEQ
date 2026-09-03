@@ -53,7 +53,7 @@ publishing — e.g. confirm report formats in §8 before repeating "PDF, Word" h
 > - Parallel group design
 >
 > ### Regulatory Standards
-> - FDA Guidance for Industry: Statistical Approaches to Establishing Bioequivalence
+> - FDA Guidance for Industry: Statistical Approaches to Establishing Bioequivalence (May 2026 final)
 > - EMA Guideline on the Investigation of Bioequivalence
 > - ICH M13A: Bioequivalence for Immediate-Release Solid Oral Dosage Forms
 

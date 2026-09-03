@@ -31,7 +31,7 @@ NULL
   bioeq_version = "1.0.0",
   
   # Module settings
-  required_modules = c("utils.R", "nca_functions.R", "nca_pknca.R", "be_analysis.R", "statistics.R", "plotting.R"),
+  required_modules = c("utils.R", "nca_functions.R", "nca_pknca.R", "be_analysis.R", "plotting.R"),
   optional_modules = c()
 )
 

@@ -93,7 +93,7 @@ Full treatment sequence randomization for BE studies. Reproducible from seed, au
 ![Randomization Module Screenshot](docs/images/image-8.png)
 
 ### Help & Support
-Step-by-step guidance on data format requirements, workflow, and analysis interpretation.
+User Guide, CSV templates, support contact, self-guided Tutorials — each with a step-by-step guide and a ready-to-use practice dataset — and easy to reference application information.
 
 ---
 
@@ -138,20 +138,29 @@ Rscript -e 'shiny::runApp("shiny", host="127.0.0.1", port=4000, launch.browser=T
 
 ## Data Format
 
+BioEQ is intentionally flexible about column naming — common variants (`subj`/`id`, `trt`/`drug`,
+`conc`, `hr`, etc.) are auto-detected and mapped for you, with a chance to confirm or adjust the
+mapping before analysis. Only **Subject** and **Treatment** are ever strictly required; everything
+else below is recommended, with the app telling you what's actually needed once it knows which
+design and data type you're working with.
+
 ### Concentration-Time Data
-| Column | Description |
-|---|---|
-| `Subject` | Unique subject identifier |
-| `Treatment` | Treatment code (`R` = Reference, `T` = Test) |
-| `Period` | Study period number |
-| `Sequence` | Treatment sequence (e.g., `RT`, `TR`) |
-| `Time` | Sampling time (hours) |
-| `Concentration` | Drug concentration (ng/mL or equivalent) |
+| Column | Required? | Description |
+|---|---|---|
+| `Subject` | **Required** | Unique subject identifier |
+| `Treatment` | **Required** | Treatment code (`R` = Reference, `T` = Test) |
+| `Time` | Recommended | Sampling time (hours) — needed to run NCA |
+| `Concentration` | Recommended | Drug concentration (ng/mL or equivalent) — needed to run NCA |
+| `Period` | Recommended | Study period number — needed for crossover/replicate designs |
+| `Sequence` | Recommended | Treatment sequence (e.g., `RT`, `TR`) — auto-derived if omitted |
 
 Supported file formats: CSV, Excel (`.xlsx`), tab-delimited
 
 ### PK Parameters Data
-Pre-calculated AUC, Cmax, and Tmax values per subject can be uploaded directly for BE assessment without running NCA.
+Pre-calculated AUC, Cmax, and Tmax values per subject can be uploaded directly for BE assessment
+without running NCA. As with concentration-time data, only **Subject** and **Treatment** are
+required; `Period`/`Sequence` are recommended for crossover/replicate designs, and at least one
+recognized PK parameter column (AUC0t, AUC0inf, Cmax, Tmax, etc.) is needed.
 
 ---
 
@@ -164,10 +173,10 @@ Pre-calculated AUC, Cmax, and Tmax values per subject can be uploaded directly f
 - Apparent clearance (CL/F) and volume of distribution (Vz/F)
 
 ### Bioequivalence Assessment
-| Method | Design | Regulatory Basis |
+| Method | Design | Reference |
 |---|---|---|
 | Average BE (ABE) | 2×2×2, parallel | FDA, EMA, ICH M13A |
-| RSABE — FDA Linearized (Howe UCB) | 2×2×3, 2×2×4 replicate | FDA Guidance (2021), HVD/HVDP |
+| RSABE — FDA Linearized (Howe UCB) | 2×2×3, 2×2×4 replicate | FDA Guidance (May 2026), Appendix G, HVD/HVDP |
 | RSABE — ncTOST | 2×2×3, 2×2×4 replicate | Tóthfalusi & Endrényi (2016) |
 | ABEL | 2×2×3, 2×2×4 replicate | EMA Guideline |
 
@@ -183,30 +192,33 @@ Pre-calculated AUC, Cmax, and Tmax values per subject can be uploaded directly f
 
 ```
 BioEQ/
-├── R/                        # Core analysis functions
-│   ├── bioeq_main.R          # Main pipeline orchestration
-│   ├── nca_functions.R       # NCA calculations
-│   ├── be_analysis.R         # ABE / study-design routing
-│   ├── rsabe_analysis.R      # RSABE & ABEL methods
-│   ├── simple_anova.R        # ANOVA models
-│   ├── carryover_detection.R # ICH M13A carryover detection
+├── R/                          # Core analysis functions
+│   ├── bioeq_main.R            # Main pipeline orchestration
+│   ├── nca_functions.R         # NCA calculations
+│   ├── nca_pknca.R             # PKNCA-backed NCA engine
+│   ├── be_analysis.R           # ABE / ABEL / study-design routing
+│   ├── rsabe_analysis.R        # RSABE methods
+│   ├── simple_anova.R          # ANOVA models
+│   ├── carryover_detection.R   # ICH M13A carryover detection
 │   ├── cumulative_be_analysis.R # Progressive cumulative BE
-│   ├── missing_data_handling.R  # BLQ/missing data strategies
-│   ├── plotting.R            # Static & interactive plots
-│   ├── randomization.R       # BE randomization engine (base R, reproducible)
-│   ├── statistics.R          # Sample size & power functions
-│   ├── utils.R               # Shared utilities
-│   └── validation_runner.R   # Black-box validation engine
+│   ├── missing_data_handling.R # BLQ/missing data strategies
+│   ├── anomaly_detection.R     # Profile/parameter anomaly checks
+│   ├── analysis_summary.R      # Console phase log / summary tables
+│   ├── plotting.R              # Static & interactive plots
+│   ├── randomization.R         # BE randomization engine (base R, reproducible)
+│   ├── utils.R                 # Shared utilities
+│   └── validation_runner.R     # Black-box validation engine
 ├── shiny/
-│   ├── app.R                 # Application entry point
-│   ├── ui/                   # Module UIs
-│   ├── server/               # Module servers
-│   ├── utils/                # Dashboard & report helpers
-│   ├── templates/            # Report templates (Rmd)
-│   └── www/                  # Static assets (CSS)
-├── validation/               # Validation reference data & scripts
-├── docs/                     # User guide and images
-├── tests/                    # Unit tests
+│   ├── app.R                   # Application entry point
+│   ├── ui/                     # Module UIs (one file per tab)
+│   ├── server/                 # Module servers (one file per tab)
+│   ├── utils/                  # Dashboard, help-text & report helpers
+│   ├── templates/               # Report templates (Rmd)
+│   └── www/                    # Static assets (CSS)
+├── validation/                 # Validation reference datasets & scripts
+├── docs/                       # User guide, installation guide, tutorials, images
+│   └── tutorials/              # Self-guided practice datasets + HTML guides
+├── scripts/                    # Maintenance scripts (dependency manifest, etc.)
 ├── DESCRIPTION
 ├── install_dependencies.R
 └── launch_app.R

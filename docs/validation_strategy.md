@@ -35,7 +35,8 @@ validation approach borrows from:
 - **GAMP 5** category 4/5 software validation principles (risk-based testing
   proportional to the software's role in the decision).
 - **FDA Guidance for Industry — Statistical Approaches to Establishing
-  Bioequivalence** (defines the ABE/ABEL/RSABE methods being validated).
+  Bioequivalence** (May 2026 final; defines the ABE/ABEL/RSABE methods being
+  validated).
 - **21 CFR Part 11** — relevant to record integrity of validation reports if
   they are retained as part of a submission package, not to BioEQ's
   day-to-day operation.
@@ -78,13 +79,13 @@ exists). Current state, read from `R/*.R` and `validation/manifest.csv`:
 | `nca_analysis.R`, `nca_functions.R` | NCA: AUC, Cmax, Tmax, λz, t½, AUC∞ | 1 placeholder row (`NCA Validation Datasets (Pending)`) | **Not validated** |
 | `simple_anova.R`, `be_analysis.R` | ABE: 2×2×2 crossover ANOVA, PE, 90% CI | 8 Schütz 2×2×2 datasets (A–H) | Validated (pending re-confirmation, §6) |
 | `be_analysis.R` (parallel path) | Parallel-design ANOVA/t-test, PE, 90% CI | 11 Fuglsang parallel datasets (P01–P11) | Validated (pending re-confirmation) |
-| `rsabe_analysis.R` | Within-subject CV, RSABE, expanded limits | 30 `replicateBE` datasets (rds01–rds30) | Validated (pending re-confirmation) |
+| `rsabe_analysis.R` (RSABE), `be_analysis.R::perform_abel` (ABEL, via `replicateBE`) | Within-subject CV, RSABE, expanded limits | 30 `replicateBE` datasets (rds01–rds30) | Validated (pending re-confirmation) |
 | `cumulative_be_analysis.R` | Sequential/group-sequential BE | none | **Not validated** |
 | `anomaly_detection.R` | Outlier/anomaly flagging | none | **Not validated** |
 | `carryover_detection.R` | Carryover effect testing | none | **Not validated** |
 | `missing_data_handling.R` | Imputation / missing-data handling | none | **Not validated** |
 | `randomization.R` | Sequence randomization | none | **Not validated** (arguably not a numerical-accuracy concern — see §7) |
-| `statistics.R`, `utils.R` | Shared statistical/utility functions | covered indirectly via the above | Indirect only |
+| `utils.R` | Shared utility functions | covered indirectly via the above | Indirect only |
 
 49 of 50 manifest rows are BE-layer (ANOVA + PE/CI); only 1 NCA row exists,
 and it is a placeholder. **NCA is the single largest coverage gap** — every
@@ -180,7 +181,7 @@ Suggested minimal columns: `requirement_id`, `requirement_text`, `module`,
 - Re-run the full suite and file a new report:
   - after any change to `R/nca_analysis.R`, `R/nca_functions.R`,
     `R/be_analysis.R`, `R/simple_anova.R`, `R/rsabe_analysis.R`,
-    `R/cumulative_be_analysis.R`, `R/statistics.R`, or `R/utils.R`;
+    `R/cumulative_be_analysis.R`, or `R/utils.R`;
   - after upgrading `nlme`, `lme4`, `lmerTest`, `replicateBE`, or
     `PowerTOST`;
   - after upgrading R itself;

@@ -640,8 +640,9 @@ compute_replicate_intra_subject_variability <- function(model, is_log_scale = TR
 #' analysis"). This result is NEVER used to determine bioequivalence — the primary
 #' PE/CI always come from the caller's own Model II fit (grp + ... + drug, no
 #' interaction), fit independently of this function; including Group x Treatment in
-#' the model that determines BE biases the treatment effect, per the FDA's 2022
-#' draft guidance and ICH M13A's final guideline. Per the "Group Effect" article at
+#' the model that determines BE biases the treatment effect, per the FDA's May
+#' 2026 final guidance (Statistical Approaches to Establishing Bioequivalence)
+#' and ICH M13A's final guideline. Per the "Group Effect" article at
 #' bebac.at, Group x Treatment should be tested against the between-subject error
 #' (Subject(Group x Sequence) MS) for crossover designs, not the Residual MS —
 #' unlike Sequence/Period/Treatment, which are tested against Residual MS by SAS

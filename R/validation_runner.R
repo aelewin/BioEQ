@@ -363,7 +363,7 @@ compare_value <- function(computed, expected, tolerance_type = "relative",
 # -------------------------------------
 # These layer functions invoke the SAME analysis functions the Shiny app uses
 # (perform_be_analysis_by_type, be_parallel, be_crossover_2x2x2,
-# perform_abel_placeholder). They do NOT carry their own statistical math.
+# perform_abel). They do NOT carry their own statistical math.
 # This guarantees that any change to the app's BE pipeline is exercised by
 # the validation suite — if the app produces wrong numbers, validation fails.
 #

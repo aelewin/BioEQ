@@ -5,7 +5,11 @@
 #   2. Non-Central TOST (ncTOST) — Exact method per Tóthfalusi & Endrényi
 #
 # Key references:
-#   - FDA Guidance for HVD/HVDPs (2021)
+#   - FDA, Statistical Approaches to Establishing Bioequivalence. Guidance for
+#     Industry. May 2026 (final; replaces the February 2001 guidance of the
+#     same title). Appendix G covers the Howe/RSABE linearized scaled
+#     criterion for highly variable drugs and drug products (HVD/HVDP).
+#     https://www.fda.gov/media/163638/download
 #   - Tóthfalusi L, Endrényi L (2016). An Exact Procedure for the Evaluation
 #     of Reference-Scaled Average Bioequivalence. The AAPS Journal, 18(2),
 #     476-489. DOI: 10.1208/s12248-016-9873-6
@@ -937,7 +941,7 @@ perform_rsabe <- function(data, design = "auto", params = list()) {
   # NULL (per-parameter fallback further below) if replicateBE errors.
   abel_anova_model <- if (isTRUE(design_info$is_partial_replicate)) "fixed" else "nlme"
   abel_style_anova <- tryCatch({
-    perform_abel_placeholder(data, design = "auto", params = list(
+    perform_abel(data, design = "auto", params = list(
       alpha_level = alpha,
       pk_parameters = parameters,
       anova_model = abel_anova_model,

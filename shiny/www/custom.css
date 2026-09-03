@@ -831,3 +831,57 @@ body {
 }
 
 /* Existing styles continue below... */
+
+/* Help & Support - "Application Information" box embeds a slice of the
+   repo README via shiny::markdown(). Browser-default heading sizes (h1
+   ~2em, h2 ~1.5em) are oversized inside a dashboard card next to the
+   app's own ~14-20px heading scale - scale them down here. */
+.app-info-readme h1 { font-size: 20px; margin-top: 18px; }
+.app-info-readme h2 { font-size: 17px; margin-top: 16px; }
+.app-info-readme h3 { font-size: 15px; margin-top: 14px; }
+.app-info-readme h4 { font-size: 14px; margin-top: 12px; }
+.app-info-readme h1:first-child,
+.app-info-readme h2:first-child,
+.app-info-readme h3:first-child { margin-top: 0; }
+
+/* shiny::markdown() emits bare <table> elements with no styling of its
+   own - columns run together with no padding or borders in the rendered
+   Application Information box. Give README tables real structure. */
+.app-info-readme table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0 18px;
+  font-size: 13.5px;
+}
+.app-info-readme th,
+.app-info-readme td {
+  border: 1px solid #dee2e6;
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+.app-info-readme th {
+  background-color: #edf2f7;
+  font-weight: 600;
+}
+.app-info-readme tr:nth-child(even) td {
+  background-color: #f8f9fa;
+}
+.app-info-readme code {
+  background-color: #f1f3f5;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 0.9em;
+}
+.app-info-readme pre {
+  background-color: #f8f9fa;
+  border: 1px solid #dee2e6;
+  border-radius: 4px;
+  padding: 12px;
+  overflow-x: auto;
+  font-size: 13px;
+}
+.app-info-readme pre code {
+  background: none;
+  padding: 0;
+}
