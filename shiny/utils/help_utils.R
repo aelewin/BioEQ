@@ -451,7 +451,7 @@ help_texts <- list(
     content = div(
       tags$p(tags$em("U.S. Food and Drug Administration (FDA), Center for Drug Evaluation and Research (CDER). "),
              tags$em("Statistical Approaches to Establishing Bioequivalence. Guidance for Industry."),
-             " December 2022.",
+             " May 2026 (final; replaces the February 2001 guidance of the same title).",
              style = "font-size: 0.85em; color: #555;"),
       tags$h6(tags$strong("FDA Linearized Scaled Criterion (Howe UCB)"), style = "margin-top: 10px;"),
       tags$p("Linearizes the scaled BE criterion \u03B7 = d\u00B2 \u2212 \u03B8\u00B2\u209B\u00B7s\u00B2wR and tests whether its ",
