@@ -66,8 +66,8 @@ Export results and generate regulatory-ready reports.
 ### Validation
 Built-in black-box validation engine that benchmarks BioEQ results against 59 embedded reference datasets spanning NCA, bioequivalence (parallel, 2×2×2 crossover, and full-replicate designs), and data-handling (missing data, carryover) — no filesystem access or external files needed; validation runs entirely within the app.
 
-- **NCA** — the bear/Phoenix WinNonlin cross-validation profile (Lee & Lee 2009) and the full 12-subject Theoph dataset against published Phoenix WinNonlin 6.3/7.0 output (Bae 2018), plus BioEQ-generated internal consistency checks for AUC integration edge cases and λz best-fit tie-breaking.
-- **Bioequivalence** — parallel-design (Fuglsang 2015, 11 datasets), 2×2×2 crossover (Schütz, Labes & Fuglsang 2014, 8 datasets), and full-replicate ABEL (Schütz et al. 2020 / the `replicateBE` package's reference datasets, 30 datasets).
+- **NCA** — the bear/Phoenix WinNonlin cross-validation profile ([Lee & Lee 2009](https://www.pkpd168.com/bear)) and the full 12-subject Theoph dataset against published Phoenix WinNonlin 6.3/7.0 output ([Kim et al. 2018](https://pmc.ncbi.nlm.nih.gov/articles/PMC6989226/)), plus BioEQ-generated internal consistency checks for AUC integration edge cases and λz best-fit tie-breaking.
+- **Bioequivalence** — parallel-design ([Fuglsang et al. 2014](https://pmc.ncbi.nlm.nih.gov/articles/PMC4365103/), 11 datasets), 2×2×2 crossover ([Schütz et al. 2014](https://pubmed.ncbi.nlm.nih.gov/25212768/), 8 datasets), and full-replicate ABEL ([Schütz et al. 2020](https://link.springer.com/article/10.1208/s12248-020-0427-6) / the `replicateBE` package's reference datasets, 30 datasets).
 - **Data handling** — BioEQ-generated datasets verifying missing-data imputation (exclude/interpolate/LOCF), ICH M13A carryover detection, and TTT λz point-selection.
 
 ![Validation Module Screenshot](docs/images/image-3.png)

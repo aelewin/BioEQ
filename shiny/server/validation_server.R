@@ -738,6 +738,21 @@ validation_server <- function(input, output, session) {
       }
     }
 
+    # Order standalone (Table 1 - NCA) results to match the Coverage Map's
+    # own row order - AUC methods first (Linear, Linear-up/Log-down, Edge
+    # Cases), then lambda_z methods (TTT, ARS, ARS Tie-Break, Manual). Several
+    # datasets validate more than one Table 1 row at once (e.g. nca_pending
+    # covers both the Linear-trapezoidal AUC row and the Manual lambda_z
+    # row) - each dataset is placed at its first-appearing row.
+    nca_table1_order <- c("nca_pending", "nca_theoph_linlog", "nca_auc_edge_cases",
+                           "ttt_point_selection", "nca_theoph_linear", "nca_pending_ars")
+    if (length(standalone) > 0) {
+      standalone_ids <- vapply(standalone, function(r) r$dataset_id %||% "", character(1))
+      rank <- match(standalone_ids, nca_table1_order)
+      rank[is.na(rank)] <- length(nca_table1_order) + seq_len(sum(is.na(rank)))
+      standalone <- standalone[order(rank)]
+    }
+
     panels <- list()
     # 1. Standalone Table 1 (NCA) content - NCA, TTT.
     for (r in standalone) {
