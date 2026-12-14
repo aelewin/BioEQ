@@ -575,16 +575,15 @@ tagList(
 
               # ===============================================================
               # GROUP EFFECTS — one consolidated panel for all four ANOVA model
-              # types and both parallel and 2x2x2 crossover designs (ABE only;
-              # ABEL/RSABE handle their own models; 2x2x3/2x2x4 replicate designs
-              # not yet supported — output.is_non_replicate_design gates that).
+              # types and parallel, 2x2x2 and replicate designs (ABE only;
+              # ABEL/RSABE handle their own models).
               # Group is always a FIXED effect ("Model II" per the "Group Effect"
               # article at bebac.at / ICH M13A's final guideline — the article
               # explicitly argues against treating group as random). There is
               # deliberately no "as random effect" option.
               # ===============================================================
               conditionalPanel(
-                condition = "output.groups_detected && output.is_non_replicate_design && input.be_analysis_type == 'ABE'",
+                condition = "output.groups_detected && input.be_analysis_type == 'ABE'",
                 div(class = "group-effects-compact",
                   tags$style(HTML("
                     .group-effects-compact { margin-top: 8px; padding: 6px 10px; background-color: #d1ecf1;
@@ -606,7 +605,7 @@ tagList(
                       condition = "output.detected_design_type != 'parallel'",
                       help_icon("group_terms_crossover", paste(
                         "Model: Group, Sequence, Sequence x Group, Subject(Sequence x Group), Period(Group), Treatment.",
-                        "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs both sequences.",
+                        "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs at least two sequences.",
                         "Interaction test: does not change the BE result."))
                     )
                   ),

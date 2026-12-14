@@ -1425,7 +1425,10 @@ observeEvent(input$run_analysis, {
           rt_data <- be_data
           rt_data$Treatment <- ifelse(rt_data$Treatment %in% c("Reference", "R"), "R",
                                 ifelse(rt_data$Treatment %in% c("Test", "T"), "T", rt_data$Treatment))
-          rv <- compute_reference_anova_variance(rt_data, first_param)
+          rv <- compute_reference_anova_variance(
+            rt_data, first_param,
+            include_group = isTRUE(analysis_config$include_group) &&
+                            identical(analysis_config$be_analysis_type %||% "ABE", "ABE"))
           if (!is.null(rv$cv_wR) && !is.na(rv$cv_wR)) list(ref = rv$cv_wR, test = rv$cv_wT) else NULL
         } else {
           NULL

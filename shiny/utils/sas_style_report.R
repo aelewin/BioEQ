@@ -717,7 +717,8 @@
       # is already shown elsewhere in the report, under "Coeff Var" in the
       # Model Summary table - unlabeled by arm, which is the honest framing.)
       rep_info <- tryCatch(
-        compute_replicate_intra_subject_variability(pr$model, is_log_scale = TRUE),
+        compute_replicate_intra_subject_variability(pr$model, is_log_scale = TRUE,
+                                                    data = pr$variability_data, y_col = pr$parameter),
         error = function(e) NULL)
       if (!is.null(rep_info)) {
         s2R <- rep_info$s2_wR; s2T <- rep_info$s2_wT
@@ -1015,6 +1016,19 @@
   )
 }
 
+# PowerTOST design code from the periods/sequences in the data behind the
+# ABE model (NA when it can't be determined).
+.powertost_design <- function(pr_eng) {
+  vd <- pr_eng$variability_data
+  if (is.null(vd) || !all(c("prd", "seq") %in% names(vd))) return(NA_character_)
+  np <- length(unique(vd$prd)); ns <- length(unique(vd$seq))
+  switch(as.character(np),
+         "2" = if (ns == 4) "2x4x2" else "2x2x2",
+         "3" = if (ns == 3) "2x3x3" else "2x2x3",
+         "4" = if (ns == 4) "2x4x4" else "2x2x4",
+         NA_character_)
+}
+
 # ---------------------------------------------------------------------------
 # Section 6: Final BE summary (SAS-style normal-scale results table)
 # ---------------------------------------------------------------------------
@@ -1028,6 +1042,9 @@
 
   has_powertost <- requireNamespace("PowerTOST", quietly = TRUE)
   design_code <- be_results$design %||% ""
+  is_abe <- !((be_results$analysis_type %||% "ABE") %in% c("ABEL", "RSABE"))
+  is_parallel <- identical(design_code, "parallel") || !is.null(be_results$statistical_results)
+  cv_header <- "Intra CV% \u2013 Ref"
 
   rows <- list()
   for (p in params) {
@@ -1038,7 +1055,7 @@
     pe <- ci$point_estimate
     lo <- ci$ci_lower; hi <- ci$ci_upper
     log_diff <- ci$log_difference %||% (if (!is.null(pe)) log(pe / 100) else NA)
-    se_diff  <- ci$treatment_se %||% NA
+    se_diff  <- ci$standard_error %||% ci$treatment_se %||% NA
     df_val   <- ci$degrees_freedom %||% NA
     cv_wr    <- ci$cv_wr %||% NA
     pr_intra <- if (!is.null(anova_data)) anova_data[[p]] else NULL
@@ -1058,7 +1075,13 @@
     geo_test <- NA_real_; geo_ref <- NA_real_
     pr_eng <- .resolve_param_result(be_results, p)
     lsm <- pr_eng$lsmeans_result
-    if (!is.null(lsm)) {
+    if (is_parallel) {
+      # Parallel: LS means of ln(PK) from the BE model (t-test or Group model)
+      ls_test <- ci$lsmean_test_log %||% NA_real_
+      ls_ref  <- ci$lsmean_ref_log %||% NA_real_
+      geo_test <- exp(ls_test); geo_ref <- exp(ls_ref)
+      if (is.na(df_val)) df_val <- ci$df %||% NA
+    } else if (!is.null(lsm)) {
       ls_test <- lsm$lsmean_test_log; ls_ref <- lsm$lsmean_ref_log
       geo_test <- lsm$lsmean_test_geo; geo_ref <- lsm$lsmean_ref_geo
       if (is.na(df_val)) df_val <- pr_eng$residual_df %||% lsm$df_ref %||% NA
@@ -1066,7 +1089,33 @@
 
     # Power calc via PowerTOST (post-hoc, given observed CV and ratio)
     power_pct <- NA_real_
-    if (has_powertost && !is.na(cv_wr) && !is.na(pe) && !is.na(n_val)) {
+    if (is_abe) {
+      # ABE: power uses the residual CV of the BE model (within-subject for
+      # crossover/replicate, total for parallel) and the design's periods and
+      # sequences. CV column: CVwR (replicate), within-subject CV (2x2x2) or
+      # total CV (parallel).
+      mse_be <- if (is_parallel) ci$mse_total %||% NA else ci$mse %||% pr_eng$residual_mse %||% NA
+      cv_model <- if (!is.na(mse_be) && mse_be > 0) 100 * sqrt(exp(mse_be) - 1) else NA_real_
+      pt_design <- if (is_parallel) "parallel" else .powertost_design(pr_eng)
+      rep_info <- if (is_parallel) NULL else tryCatch(
+        compute_replicate_intra_subject_variability(
+          pr_eng$model, is_log_scale = TRUE,
+          data = pr_eng$variability_data, y_col = pr_eng$parameter),
+        error = function(e) NULL)
+      if (!is.null(rep_info)) {
+        cv_wr <- rep_info$cv_wR
+      } else {
+        cv_wr <- cv_model
+        cv_header <- if (is_parallel) "CV% (total)" else "Intra CV%"
+      }
+      if (has_powertost && !is.na(cv_model) && !is.na(pe) && !is.na(n_val) && !is.na(pt_design)) {
+        power_pct <- tryCatch(100 * PowerTOST::power.TOST(
+          alpha = alpha, theta1 = be_lo / 100, theta2 = be_hi / 100,
+          theta0 = pe / 100, CV = cv_model / 100,
+          n = as.integer(n_val), design = pt_design, robust = TRUE),
+          error = function(e) NA_real_)
+      }
+    } else if (has_powertost && !is.na(cv_wr) && !is.na(pe) && !is.na(n_val)) {
       pt_design <- if (grepl("2x2x4", design_code)) "2x2x4"
                    else if (grepl("2x2x3", design_code)) "2x2x3"
                    else if (grepl("parallel", design_code, ignore.case = TRUE)) "parallel"
@@ -1106,7 +1155,7 @@
   colnames(tab) <- c("PK Parameter", "LSM Test", "LSM Ref", "S.E.(Diff)",
                      "GeoLSMean Test", "GeoLSMean Ref", "DF",
                      "Ratio (%)", "90% CI Lower", "90% CI Upper",
-                     "Power (%)", "Intra CV% \u2013 Ref",
+                     "Power (%)", cv_header,
                      "Lower Limit", "Upper Limit", "Bioequivalence")
   .df_to_html(tab)
 }

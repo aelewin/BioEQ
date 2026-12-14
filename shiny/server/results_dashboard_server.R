@@ -2559,7 +2559,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       data_logged <- isTRUE(param_result$data_was_logged) ||
                      grepl("^(ln|log)", param_name, ignore.case = TRUE)
       replicate_info <- compute_replicate_intra_subject_variability(
-        param_result$model, is_log_scale = data_logged)
+        param_result$model, is_log_scale = data_logged,
+        data = param_result$variability_data, y_col = param_result$parameter)
 
       # ── Summary card: 3 focused columns ───────────────────────────────────────
       summary_card <- {

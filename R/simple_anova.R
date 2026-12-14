@@ -491,8 +491,13 @@ build_single_arm_anova_table <- function(model) {
 #'              s2_wT, cv_wT, df_wT, n_T, anova_wT, test_subjects)
 #'   s2_w*/cv_w*/df_w* are NA and anova_w* is NULL for an arm with fewer than
 #'   2 qualifying subjects.
+#' @param include_group If TRUE and the data have a Group column with 2+ levels,
+#'   Period is nested within Group (y ~ seq + subj:seq + grp:prd).
 #' @export
-compute_reference_anova_variance <- function(data, param_col) {
+compute_reference_anova_variance <- function(data, param_col, include_group = FALSE) {
+  group_col <- intersect(c("Group", "group"), names(data))[1]
+  use_grp <- isTRUE(include_group) && !is.na(group_col) &&
+    length(unique(stats::na.omit(data[[group_col]]))) > 1
 
   fit_one_arm <- function(arm_data) {
     arm_data$Subject <- as.character(arm_data$Subject)
@@ -510,8 +515,14 @@ compute_reference_anova_variance <- function(data, param_col) {
     sub$seq  <- as.factor(sub$Sequence)
     sub$prd  <- as.factor(sub$Period)
     sub$y    <- sub[[param_col]]
+    if (use_grp) sub$grp <- as.factor(sub[[group_col]])
+    # In 3-period designs (e.g. TRT/RTR) only one sequence has a replicated
+    # arm; Sequence is then constant and Subject alone carries it.
+    one_seq <- nlevels(droplevels(sub$seq)) < 2
+    prd_term <- if (use_grp) "grp:prd" else "prd"
+    f <- stats::as.formula(paste("y ~", if (one_seq) "subj" else "seq + subj:seq", "+", prd_term))
 
-    model <- tryCatch(lm(y ~ seq + subj:seq + prd, data = sub, na.action = na.omit),
+    model <- tryCatch(lm(f, data = sub, na.action = na.omit),
                        error = function(e) NULL)
     if (is.null(model)) return(result)
 
@@ -569,24 +580,35 @@ compute_reference_anova_variance <- function(data, param_col) {
 #' @param is_log_scale Whether the response is already log-transformed
 #'   (controls whether CV% is back-transformed via `sqrt(exp(s2)-1)*100` or a
 #'   raw coefficient of variation against the mean)
+#' @param data,y_col Optional: the data frame the model was fit to (columns
+#'   subj, drug, seq, prd, and grp when Group is in the model) and the response
+#'   column. Used instead of the model frame, so mixed models work too.
 #' @return list(is_replicate, ref_label, test_label, s2_wR, df_wR, s2_wT,
 #'   df_wT, cv_wR, cv_wT, n_wR, n_wT), or NULL when the model isn't a
 #'   replicate-design fit (no `subj`/`drug` terms, or no subject has more than
 #'   one observation of the same drug)
 #' @export
-compute_replicate_intra_subject_variability <- function(model, is_log_scale = TRUE) {
+compute_replicate_intra_subject_variability <- function(model, is_log_scale = TRUE,
+                                                        data = NULL, y_col = NULL) {
   tryCatch({
-    if (is.null(model) || is.null(model$model)) return(NULL)
-    mf <- model$model
+    if (!is.null(data) && !is.null(y_col) && y_col %in% names(data)) {
+      # Data behind any model type (fixed or mixed), from perform_simple_anova()
+      mf <- data
+      yname <- y_col
+    } else {
+      if (is.null(model) || is.null(model$model)) return(NULL)
+      mf <- model$model
+      yname <- names(mf)[1]
+    }
     if (!all(c("subj", "drug") %in% names(mf))) return(NULL)
 
-    yname <- names(mf)[1]
     d <- data.frame(
       y = as.numeric(mf[[yname]]),
       subj = as.character(mf$subj),
       drug = as.character(mf$drug),
       prd  = if ("prd" %in% names(mf)) as.character(mf$prd) else NA_character_,
       seq  = if ("seq" %in% names(mf)) as.character(mf$seq) else NA_character_,
+      grp  = if ("grp" %in% names(mf)) as.character(mf$grp) else NA_character_,
       stringsAsFactors = FALSE
     )
     d <- d[is.finite(d$y), , drop = FALSE]
@@ -609,9 +631,19 @@ compute_replicate_intra_subject_variability <- function(model, is_log_scale = TR
       } else {
         terms <- paste(terms, "+ subj")
       }
+      # Model with Group: Period is nested within Group. Group and
+      # Group x Sequence are absorbed by the Subject terms, so the residual
+      # equals that of Group + Sequence + Group x Sequence +
+      # Subject(Group x Sequence) + Period(Group).
+      has_grp <- !all(is.na(df_drug$grp)) && length(unique(df_drug$grp)) >= 2
       if (!all(is.na(df_drug$prd)) && length(unique(df_drug$prd)) >= 2) {
         df_drug$prd <- factor(df_drug$prd)
-        terms <- paste(terms, "+ prd")
+        if (has_grp) {
+          df_drug$grp <- factor(df_drug$grp)
+          terms <- paste(terms, "+ grp:prd")
+        } else {
+          terms <- paste(terms, "+ prd")
+        }
       }
       fit <- tryCatch(lm(as.formula(terms), data = df_drug), error = function(e) NULL)
       if (is.null(fit)) return(list(s2 = NA_real_, df = 0L))
@@ -863,9 +895,9 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
   # parallel BE result comes from be_parallel()).
   gxt_in_model <- has_groups && include_group_treatment_in_model && study_design == "crossover"
   if (gxt_in_model) {
-    cells <- table(droplevels(nca_data$grp), nca_data$seq)
-    if (any(cells == 0)) {
-      stop("Group x Treatment in the BE model requires both sequences in every group.")
+    seq_per_group <- rowSums(table(droplevels(nca_data$grp), nca_data$seq) > 0)
+    if (any(seq_per_group < 2)) {
+      stop("Group x Treatment in the BE model requires at least two sequences in every group.")
     }
   }
 
@@ -1625,7 +1657,12 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
         treatment_se = treatment_se,
         treatment_pval = treatment_pval,
         subj_seq_analysis = subj_seq_analysis,
-        lsmeans_result = lsmeans_result
+        lsmeans_result = lsmeans_result,
+        # Design columns + response, for the per-arm (Reference/Test)
+        # within-subject ANOVA. grp only when Group is in the BE model.
+        variability_data = complete_data[, intersect(
+          c(param, "subj", "drug", "seq", "prd", if (has_groups) "grp"),
+          names(complete_data)), drop = FALSE]
       )
       
     }, error = function(e) {

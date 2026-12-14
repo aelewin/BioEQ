@@ -1356,10 +1356,12 @@ extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8
       bioeq_log(sprintf("Using pre-calculated treatment SE from ANOVA for %s: %f", param, treatment_se), "DEBUG")
     }
     
-    # Extract subject count for results reporting
+    # Extract subject count for results reporting. perform_simple_anova()
+    # stores the count for every model type; model.frame() fails for nlme
+    # fits, which used to fall back to n_observations / 2.
     model <- anova_result$model
-    n_subjects <- NA
-    tryCatch({
+    n_subjects <- anova_result$n_subjects %||% NA
+    if (is.na(n_subjects)) tryCatch({
       model_frame <- model.frame(model)
       subject_var <- NULL
       
@@ -1582,7 +1584,14 @@ analyze_parallel_parameter <- function(data, parameter, alpha, welch_correction 
     confidence_level = (1 - 2 * alpha) * 100,  # 90% CI for BE (1 - 2*alpha)
     t_statistic = test_result$statistic,
     df = test_result$parameter,
-    p_value = test_result$p.value
+    p_value = test_result$p.value,
+    standard_error = unname(test_result$stderr),
+    lsmean_test_log = unname(test_result$estimate[1]),
+    lsmean_ref_log  = unname(test_result$estimate[2]),
+    # Pooled within-treatment variance of ln(PK) (total variability)
+    mse_total = ((nrow(test_data) - 1) * stats::var(test_data$log_param) +
+           (nrow(ref_data) - 1) * stats::var(ref_data$log_param)) /
+          (nrow(test_data) + nrow(ref_data) - 2)
   )
   
   stats_result <- list(
@@ -1785,7 +1794,14 @@ analyze_parallel_group_parameter <- function(data, parameter, alpha,
     confidence_level = level * 100,
     t_statistic      = diff$t.ratio,
     df               = diff$df,
-    p_value          = diff$p.value
+    p_value          = diff$p.value,
+    standard_error   = diff$SE,
+    lsmean_test_log  = lsm$emmean[as.character(lsm$trt) == "T"],
+    lsmean_ref_log   = lsm$emmean[as.character(lsm$trt) == "R"],
+    # Residual variance of the equal-variance Group model (total variability)
+    mse_total        = if (welch_correction) {
+      summary(.fit_parallel_group_model(d, interaction = interaction, welch = FALSE))$sigma^2
+    } else residual$ms
   )
 
   stats_result <- list(
