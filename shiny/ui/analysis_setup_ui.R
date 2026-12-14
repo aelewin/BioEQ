@@ -610,7 +610,7 @@ tagList(
                         "Interaction test: does not change the BE result."))
                     )
                   ),
-                  checkboxInput("include_group", "Include Group in model", value = TRUE),
+                  checkboxInput("include_group", "Include Group in model", value = FALSE),
                   conditionalPanel(
                     condition = "input.include_group",
                     checkboxInput("include_group_treatment_in_model",
