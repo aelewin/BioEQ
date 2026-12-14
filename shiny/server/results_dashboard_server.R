@@ -457,28 +457,27 @@ render_seq_subj_test_card <- function(param_result) {
   )
 }
 
-# Card: Group x Treatment interaction — supportive/exploratory analysis only.
-# Requires `param_result$group_treatment_interaction`
-# (compute_group_treatment_interaction() in R/simple_anova.R), populated only
-# when the user opted into the "Test Group x Treatment Interaction" checkbox.
-# Deliberately styled/worded to make it unmistakable that this test is NOT part
-# of the model that determined bioequivalence — per ICH M13A's final guideline,
-# Group x Treatment must stay out of the BE-determining model and is reported
-# only as a supportive analysis.
+# Card: Group x Treatment interaction — supportive analysis (separate model).
+# Requires `param_result$group_treatment_interaction`: from
+# compute_group_treatment_interaction() (R/simple_anova.R, crossover) or
+# parallel_group_interaction_test() (R/be_analysis.R, parallel).
 render_group_treatment_interaction_card <- function(param_result) {
   gt <- param_result$group_treatment_interaction
   if (is.null(gt) || is.null(gt$f) || is.na(gt$f)) return(NULL)
+  fmt_num <- function(x) if (is.null(x) || is.na(x)) "\u2013" else sprintf("%.6f", x)
+  fmt_df <- function(x) if (abs(x - round(x)) < 1e-8) as.character(round(x)) else sprintf("%.2f", x)
+  excluded <- gt$groups_excluded %||% character(0)
   div(class = "card mb-3", style = "border-left: 4px solid #ffc107;",
     div(class = "card-header", style = "background-color: #fff3cd;",
-      h6(class = "card-title mb-0", icon("triangle-exclamation"),
+      h6(class = "card-title mb-0", icon("table"),
          " Group × Treatment Interaction — Supportive Analysis")
     ),
     div(class = "card-body",
       p(style = "font-size: 0.85em; color: #856404; margin-bottom: 10px;",
-        tags$b("Not used to determine bioequivalence."), " Per ICH M13A's final guideline, the ",
-        "Group × Treatment interaction term is excluded from the model that determines BE (it would ",
-        "bias the treatment effect); it is evaluated here only to check whether the treatment effect looks ",
-        "heterogeneous across groups. Tested against the ", tags$code(gt$error_term), " mean square."),
+        sprintf("From a model including Group × Treatment; does not change the BE result. Tested against the %s.",
+                gt$error_term),
+        if (length(excluded) > 0)
+          sprintf(" Group(s) %s excluded (only one treatment).", paste(excluded, collapse = ", "))),
       div(class = "table-responsive",
         tags$table(class = "table table-striped table-hover table-sm",
           tags$thead(class = "table-warning",
@@ -493,11 +492,14 @@ render_group_treatment_interaction_card <- function(param_result) {
           tags$tbody(
             tags$tr(
               tags$td(style = "font-weight: bold;", "Group × Treatment"),
-              tags$td(sprintf("%s, %s", gt$df1, gt$df2), style = "text-align: right;"),
-              tags$td(sprintf("%.6f", gt$ss), style = "text-align: right;"),
-              tags$td(sprintf("%.6f", gt$ms), style = "text-align: right;"),
+              tags$td(sprintf("%s, %s", fmt_df(gt$df1), fmt_df(gt$df2)), style = "text-align: right;"),
+              tags$td(fmt_num(gt$ss), style = "text-align: right;"),
+              tags$td(fmt_num(gt$ms), style = "text-align: right;"),
               tags$td(sprintf("%.2f", gt$f), style = "text-align: right;"),
-              tags$td(format.pval(gt$p, digits = 4), style = "text-align: right;")
+              tags$td(format.pval(gt$p, digits = 4),
+                      if (isTRUE(gt$p < 0.10))
+                        tags$span(class = "badge", style = "background-color: #d39e00; margin-left: 6px;", "p < 0.10"),
+                      style = "text-align: right;")
             )
           )
         )
@@ -1054,7 +1056,144 @@ format_parallel_results <- function(param_name, be_res) {
     )
   }
   
-  return(tagList(summary_card, log_scale_panel))
+  group_cards <- render_parallel_group_cards(stats)
+
+  return(tagList(summary_card, group_cards, log_scale_panel))
+}
+
+# Cards for a parallel study with groups: Type III table and LS means (when
+# Group is in the BE model), supportive Group x Treatment test, and
+# descriptive statistics by group. Inputs come from be_parallel()
+# (R/be_analysis.R): stats$group_model, stats$group_treatment_interaction,
+# stats$group_summary.
+render_parallel_group_cards <- function(stats) {
+  if (is.null(stats)) return(NULL)
+  gm <- stats$group_model
+  num <- function(x, fmt = "%.6f") if (is.null(x) || is.na(x)) "\u2013" else sprintf(fmt, x)
+  dfs <- function(x) if (is.na(x)) "\u2013" else if (abs(x - round(x)) < 1e-8) as.character(round(x)) else sprintf("%.2f", x)
+  rt <- function(...) tags$td(..., style = "text-align: right;")
+  rh <- function(...) tags$th(..., style = "text-align: right;")
+
+  type3_card <- NULL
+  lsm_card <- NULL
+  notes_box <- NULL
+  if (!is.null(gm)) {
+    t3 <- gm$type3
+    rows <- lapply(seq_len(nrow(t3)), function(i) tags$tr(
+      tags$td(style = "font-weight: bold;", t3$Source[i]),
+      rt(dfs(t3$DF[i])),
+      if (!gm$welch) rt(num(t3$SS[i])),
+      if (!gm$welch) rt(num(t3$MS[i])),
+      rt(dfs(t3$DenDF[i])),
+      rt(sprintf("%.2f", t3$F[i])),
+      rt(format.pval(t3$p[i], digits = 4))
+    ))
+    if (!gm$welch) {
+      rows <- c(rows, list(tags$tr(
+        tags$td(style = "font-weight: bold;", "Residual"),
+        rt(dfs(gm$residual$df)), rt(num(gm$residual$ss)), rt(num(gm$residual$ms)),
+        rt(""), rt(""), rt("")
+      )))
+    }
+    resid_note <- if (gm$welch) {
+      p(style = "font-size: 0.85em; margin-bottom: 0;",
+        sprintf("Residual variance: Reference %.6f, Test %.6f (REML).",
+                gm$residual$variance_R, gm$residual$variance_T))
+    }
+    type3_card <- div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("table"), " Type III Tests of Fixed Effects")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive",
+          tags$table(class = "table table-striped table-hover table-sm",
+            tags$thead(class = "table-info",
+              tags$tr(
+                tags$th("Source"), rh("DF"),
+                if (!gm$welch) rh("Type III SS"),
+                if (!gm$welch) rh("Mean Square"),
+                rh("Den DF"), rh("F Value"), rh("Pr > F")
+              )
+            ),
+            tags$tbody(rows)
+          )
+        ),
+        resid_note
+      )
+    )
+
+    lsm <- gm$lsmeans
+    dif <- gm$difference
+    ci_pct <- sprintf("%.0f%%", dif$level * 100)
+    lsm_card <- div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("balance-scale"), " Least Squares Means (ln scale)")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive mb-3",
+          tags$table(class = "table table-sm table-bordered",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Treatment"), rh("LSMean"), rh("Std Error"), rh("DF"),
+                      rh(paste(ci_pct, "Lower")), rh(paste(ci_pct, "Upper")))
+            ),
+            tags$tbody(lapply(seq_len(nrow(lsm)), function(i) tags$tr(
+              tags$td(lsm$Treatment[i]), rt(num(lsm$lsmean[i])), rt(num(lsm$se[i])),
+              rt(dfs(lsm$df[i])), rt(num(lsm$lower[i])), rt(num(lsm$upper[i]))
+            )))
+          )
+        ),
+        div(class = "table-responsive",
+          tags$table(class = "table table-sm table-bordered",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Difference"), rh("Estimate"), rh("Std Error"), rh("DF"),
+                      rh("t Value"), rh("Pr > |t|"),
+                      rh(paste(ci_pct, "Lower")), rh(paste(ci_pct, "Upper")))
+            ),
+            tags$tbody(tags$tr(
+              tags$td("T \u2212 R"), rt(num(dif$estimate)), rt(num(dif$se)), rt(dfs(dif$df)),
+              rt(sprintf("%.4f", dif$t)), rt(format.pval(dif$p, digits = 4)),
+              rt(num(dif$lower)), rt(num(dif$upper))
+            ))
+          )
+        ),
+        if (isTRUE(gm$interaction))
+          p(style = "font-size: 0.85em; margin: 10px 0 0 0;",
+            "T \u2212 R is averaged with equal weight across groups.")
+      )
+    )
+
+    if (length(gm$notes) > 0) {
+      notes_box <- div(class = "alert alert-warning", lapply(gm$notes, p, style = "margin-bottom: 0;"))
+    }
+  }
+
+  gs <- stats$group_summary
+  group_card <- if (!is.null(gs) && nrow(gs) > 0) {
+    div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("layer-group"), " Descriptive Statistics by Group")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive",
+          tags$table(class = "table table-striped table-sm",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Group"), rh("N (Test)"), rh("N (Reference)"),
+                      rh("Geometric Mean (Test)"), rh("Geometric Mean (Reference)"),
+                      rh("T/R (%)"))
+            ),
+            tags$tbody(lapply(seq_len(nrow(gs)), function(i) tags$tr(
+              tags$td(gs$Group[i]), rt(gs$n_T[i]), rt(gs$n_R[i]),
+              rt(num(gs$gm_T[i], "%.4f")), rt(num(gs$gm_R[i], "%.4f")),
+              rt(num(gs$ratio_pct[i], "%.2f"))
+            )))
+          )
+        )
+      )
+    )
+  }
+
+  tagList(notes_box, type3_card, lsm_card,
+          render_group_treatment_interaction_card(stats), group_card)
 }
 
 results_dashboard_server <- function(id, be_results, nca_results, analysis_config, carryover_results = NULL, missing_data_log = NULL) {
@@ -1924,11 +2063,19 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         } else {
           is_parallel <- identical(be_res$design %||% "", "parallel")
           model_label <- if (is_parallel) {
-            if (isTRUE(analysis_cfg$welch_correction)) "Welch's Two-Sample t-test" else "Student's Two-Sample t-test"
-          } else if (identical(analysis_cfg$anova_model, "mixed")) {
-            "Mixed Effects (nlme)"
+            be_res$parallel_model$label %||%
+              (if (isTRUE(analysis_cfg$welch_correction)) "Welch's Two-Sample t-test" else "Student's Two-Sample t-test")
           } else {
-            "Fixed Effects (lm)"
+            switch(analysis_cfg$anova_model %||% "fixed",
+                   "fixed" = "Fixed Effects (lm)",
+                   "nlme" = "Mixed Effects — nlme (REML)",
+                   "satterthwaite" = "Mixed Effects — Satterthwaite DF",
+                   "kenward-roger" = "Mixed Effects — Kenward-Roger DF",
+                   analysis_cfg$anova_model)
+          }
+          if (!is_parallel && any(vapply(be_res$anova_results$anova_results %||% list(),
+                                         function(r) isTRUE(r$interaction_in_model), logical(1)))) {
+            model_label <- paste(model_label, "with Group × Treatment (equal weight across groups)")
           }
 
           div(class = "alert alert-info",

@@ -638,6 +638,7 @@ observeEvent(input$run_analysis, {
     # see R/simple_anova.R); there is no "random group" option.
     include_group = input$include_group %||% FALSE,
     include_group_treatment_interaction = input$include_group_treatment_interaction %||% FALSE,
+    include_group_treatment_in_model = input$include_group_treatment_in_model %||% FALSE,
     # Parallel Design Configuration
     welch_correction = as.logical(input$welch_correction_be %||% TRUE),
     # PK Parameter Selection for ANOVA
@@ -1081,7 +1082,8 @@ observeEvent(input$run_analysis, {
             analysis_config$random_effects,
             analysis_config$include_group,
             analysis_config$include_group_treatment_interaction,
-            alpha = anova_alpha
+            alpha = anova_alpha,
+            include_group_treatment_in_model = analysis_config$include_group_treatment_in_model
           )
           
           # Wrap results in expected structure for the UI
@@ -1346,6 +1348,12 @@ observeEvent(input$run_analysis, {
           anova_model = analysis_config$anova_model,
           welch_correction = analysis_config$welch_correction,
           anova_results = anova_results$anova_results,  # Pass the ANOVA results
+          # Parallel design: Group / Group x Treatment options (see be_parallel())
+          group_options = list(
+            include_group        = isTRUE(analysis_config$include_group),
+            interaction_in_model = isTRUE(analysis_config$include_group_treatment_in_model),
+            assess_interaction   = isTRUE(analysis_config$include_group_treatment_interaction)
+          ),
           # ABEL-specific parameters
           abel_eligible_params = analysis_config$abel_eligible_params %||% c("Cmax"),
           abel_upper_cap = if (!is.null(input$abel_upper_cap)) input$abel_upper_cap else "50",
@@ -1359,6 +1367,16 @@ observeEvent(input$run_analysis, {
       
       # Store the real BE analysis results and merge ANOVA results
       values$be_results <- be_analysis_result
+
+      # Parameters the parallel model could not analyse (e.g. Group x Treatment
+      # in the model with a group missing one treatment)
+      if (length(be_analysis_result$parameter_errors) > 0) {
+        showNotification(
+          paste(sprintf("%s: %s", names(be_analysis_result$parameter_errors),
+                        unlist(be_analysis_result$parameter_errors)), collapse = "\n"),
+          type = "error", duration = NULL
+        )
+      }
 
       # Preserve the BE-engine's own ANOVA/scaling output (RSABE ISC variance /
       # replicateBE Method A/B) BEFORE the simple-ANOVA overwrite below. The

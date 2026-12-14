@@ -46,8 +46,14 @@
   if (is.null(x) || length(x) == 0) return("\u2014")
   x <- suppressWarnings(as.numeric(x))
   if (is.na(x) || !is.finite(x)) return("\u2014")
-  if (x < 0.0001) return("&lt;.0001")
+  if (x < 0.0001) return("<.0001")
   formatC(x, format = "f", digits = 4)
+}
+# Degrees of freedom: integer when whole, else 2 decimals (Satterthwaite)
+.fmt_df <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  if (length(x) == 0 || is.na(x)) return("\u2014")
+  if (abs(x - round(x)) < 1e-8) .fmt_int(x) else .fmt_num(x, 2)
 }
 .html_escape <- function(s) {
   if (is.null(s)) return("")
@@ -472,19 +478,20 @@
   if (is.null(gt) || is.null(gt$f) || is.na(gt$f)) return("")
   tab <- data.frame(
     Source = "Group x Treatment",
-    `DF (num, den)` = sprintf("%s, %s", .fmt_int(gt$df1), .fmt_int(gt$df2)),
+    `DF (num, den)` = sprintf("%s, %s", .fmt_df(gt$df1), .fmt_df(gt$df2)),
     `Type III SS` = .fmt_num(gt$ss, 6),
     `Mean Square` = .fmt_num(gt$ms, 6),
     `F Value` = .fmt_num(gt$f, 2),
-    `Pr > F` = .fmt_p(gt$p),
+    `Pr > F` = paste0(.fmt_p(gt$p), if (isTRUE(gt$p < 0.10)) " (p < 0.10)" else ""),
     check.names = FALSE, stringsAsFactors = FALSE
   )
+  excluded <- gt$groups_excluded %||% character(0)
   paste0(
-    "<p class='sas-note'><strong>Not used to determine bioequivalence.</strong> ",
-    "Per ICH M13A's final guideline, Group x Treatment is excluded from the model ",
-    "that determines BE (it would bias the treatment effect); reported here only ",
-    "as a supportive check for heterogeneity of the treatment effect across groups. ",
-    "Tested against the ", .html_escape(gt$error_term %||% "Residual"), " mean square.</p>",
+    "<p class='sas-note'>From a model including Group x Treatment; does not change the BE result. ",
+    "Tested against the ", .html_escape(gt$error_term %||% "Residual"), ".",
+    if (length(excluded) > 0) sprintf(" Group(s) %s excluded (only one treatment).",
+                                      .html_escape(paste(excluded, collapse = ", "))) else "",
+    "</p>",
     .df_to_html(tab)
   )
 }
@@ -580,6 +587,18 @@
 # real analysis engine's own per-parameter results (see .resolve_param_result
 # above), not an independent refit.
 # ---------------------------------------------------------------------------
+# Terms of the BE model actually fitted, for the Full ANOVA heading.
+.anova_model_terms <- function(be_results) {
+  res <- be_results$anova_results$anova_results
+  if (length(res) == 0) res <- be_results$scaled_anova$anova_results
+  pr <- Find(function(r) !is.null(r$model), res)
+  vars <- tryCatch(all.vars(stats::formula(pr$model)), error = function(e) character(0))
+  if (!"grp" %in% vars) return("ln(PK) = Sequence + Subject(Sequence) + Period + Treatment")
+  paste0("ln(PK) = Group + Sequence + Group x Sequence + Subject(Group x Sequence) + ",
+         "Period(Group) + Treatment",
+         if (isTRUE(pr$interaction_in_model)) " + Group x Treatment" else "")
+}
+
 .section_full_anova <- function(sd, pk_cols, be_results) {
   primary_pk <- intersect(c("Cmax", "AUC0t", "AUClast", "AUC0inf"), pk_cols)
   if (length(primary_pk) == 0) primary_pk <- pk_cols[1]
@@ -771,7 +790,10 @@
     add("ABEL-eligible Parameters",
         paste(ac$abel_eligible_params %||% character(0), collapse = ", "))
   }
-  add("ANOVA Model", switch(ac$anova_model %||% "fixed",
+  if (is_parallel) add("Statistical Model", be_results$parallel_model$label)
+  if (is_parallel && isTRUE(be_results$parallel_model$assess_interaction))
+    add("Group x Treatment Interaction Test", "Supportive")
+  if (!is_parallel) add("ANOVA Model", switch(ac$anova_model %||% "fixed",
                              "fixed" = "Fixed Effects (lm)",
                              "nlme" = "Mixed Effects — nlme (REML)",
                              "satterthwaite" = "Mixed Effects — Satterthwaite DF",
@@ -806,10 +828,10 @@
 }
 
 # ---------------------------------------------------------------------------
-# Statistical Method — parallel-group two-sample t-test
-# (crossover designs get their ANOVA from sections 3/4 below; a parallel
-# design has no Sequence/Period/Subject(Sequence) structure, so those
-# sections render empty — this is the appropriate substitute.)
+# Statistical Method — parallel-group design
+# Two-sample t-test, or (with groups) the ln(PK) = Group + Treatment
+# [+ Group x Treatment] model from be_parallel(); plus the supportive
+# Group x Treatment test and descriptive statistics by group when present.
 # ---------------------------------------------------------------------------
 .section_parallel_ttest <- function(be_results) {
   ci_results <- be_results$confidence_intervals
@@ -836,13 +858,95 @@
   tab <- do.call(rbind, rows)
   colnames(tab) <- c("Parameter", "Method", "N (Test)", "N (Reference)",
                      "t Statistic", "DF", "P-value")
+
+  detail <- vapply(names(stats_results), function(p) {
+    .render_parallel_group_detail(stats_results[[p]], .display_param(p))
+  }, character(1))
+
   paste0(
     .df_to_html(tab),
-    "<p class='sas-note'>Bioequivalence for parallel-group designs is assessed via a ",
-    "two-sample t-test on log-transformed data (Welch approximation used for unequal ",
-    "variances where selected). Point estimate and confidence interval are shown in the ",
-    "Bioequivalence Conclusion below.</p>"
+    "<p class='sas-note'>Analysis on log-transformed data. Point estimate and ",
+    "confidence interval are shown in the Bioequivalence Conclusion below.</p>",
+    paste(detail, collapse = "")
   )
+}
+
+# Per-parameter detail for a parallel study with groups.
+.render_parallel_group_detail <- function(st, label) {
+  if (is.null(st)) return("")
+  gm <- st$group_model
+  out <- character(0)
+
+  if (!is.null(gm)) {
+    t3 <- gm$type3
+    t3_tab <- data.frame(
+      Source = t3$Source,
+      DF = vapply(t3$DF, .fmt_df, ""),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    if (!gm$welch) {
+      t3_tab$`Type III SS` <- vapply(t3$SS, .fmt_num, "", digits = 6)
+      t3_tab$`Mean Square` <- vapply(t3$MS, .fmt_num, "", digits = 6)
+    }
+    t3_tab$`Den DF` <- vapply(t3$DenDF, .fmt_df, "")
+    t3_tab$`F Value` <- vapply(t3$F, .fmt_num, "", digits = 2)
+    t3_tab$`Pr > F` <- vapply(t3$p, .fmt_p, "")
+    if (!gm$welch) {
+      t3_tab <- rbind(t3_tab, data.frame(
+        Source = "Residual", DF = .fmt_df(gm$residual$df),
+        `Type III SS` = .fmt_num(gm$residual$ss, 6), `Mean Square` = .fmt_num(gm$residual$ms, 6),
+        `Den DF` = "", `F Value` = "", `Pr > F` = "",
+        check.names = FALSE, stringsAsFactors = FALSE))
+    }
+    resid_note <- if (gm$welch) sprintf(
+      "<p class='sas-note'>Residual variance: Reference %s, Test %s (REML).</p>",
+      .fmt_num(gm$residual$variance_R, 6), .fmt_num(gm$residual$variance_T, 6)) else ""
+
+    lsm <- gm$lsmeans
+    dif <- gm$difference
+    ci_pct <- sprintf("%.0f%%", dif$level * 100)
+    lsm_tab <- data.frame(
+      Treatment = lsm$Treatment,
+      LSMean = vapply(lsm$lsmean, .fmt_num, "", digits = 6),
+      `Std Error` = vapply(lsm$se, .fmt_num, "", digits = 6),
+      DF = vapply(lsm$df, .fmt_df, ""),
+      Lower = vapply(lsm$lower, .fmt_num, "", digits = 6),
+      Upper = vapply(lsm$upper, .fmt_num, "", digits = 6),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    names(lsm_tab)[5:6] <- paste(ci_pct, c("Lower", "Upper"))
+    dif_tab <- data.frame(
+      Difference = "T - R",
+      Estimate = .fmt_num(dif$estimate, 6), `Std Error` = .fmt_num(dif$se, 6),
+      DF = .fmt_df(dif$df), `t Value` = .fmt_num(dif$t, 4), `Pr > |t|` = .fmt_p(dif$p),
+      Lower = .fmt_num(dif$lower, 6), Upper = .fmt_num(dif$upper, 6),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    names(dif_tab)[7:8] <- paste(ci_pct, c("Lower", "Upper"))
+
+    out <- c(out,
+      sprintf("<h3>%s &mdash; %s</h3>", .html_escape(label), .html_escape(st$method)),
+      if (length(gm$notes) > 0) paste0("<p class='sas-note'>",
+        .html_escape(paste(gm$notes, collapse = " ")), "</p>") else "",
+      "<h4>Type III Tests of Fixed Effects</h4>", .df_to_html(t3_tab), resid_note,
+      "<h4>Least Squares Means (ln scale)</h4>", .df_to_html(lsm_tab), .df_to_html(dif_tab),
+      if (isTRUE(gm$interaction))
+        "<p class='sas-note'>T - R is averaged with equal weight across groups.</p>" else "")
+  }
+
+  gt_html <- .render_group_treatment_real(st)
+  gs <- st$group_summary
+  if (nzchar(gt_html) || !is.null(gs)) {
+    if (is.null(gm)) out <- c(out, sprintf("<h3>%s</h3>", .html_escape(label)))
+    if (nzchar(gt_html)) out <- c(out, "<h4>Group x Treatment Interaction &mdash; Supportive Analysis</h4>", gt_html)
+    if (!is.null(gs) && nrow(gs) > 0) {
+      gs_tab <- data.frame(
+        Group = gs$Group, `N (Test)` = gs$n_T, `N (Reference)` = gs$n_R,
+        `Geometric Mean (Test)` = vapply(gs$gm_T, .fmt_num, "", digits = 4),
+        `Geometric Mean (Reference)` = vapply(gs$gm_R, .fmt_num, "", digits = 4),
+        `T/R (%)` = vapply(gs$ratio_pct, .fmt_num, "", digits = 2),
+        check.names = FALSE, stringsAsFactors = FALSE)
+      out <- c(out, "<h4>Descriptive Statistics by Group</h4>", .df_to_html(gs_tab))
+    }
+  }
+  paste(out, collapse = "")
 }
 
 # ---------------------------------------------------------------------------
@@ -877,8 +981,12 @@
       paste(sprintf("\"%s\"", ac$abel_eligible_params %||% "Cmax"), collapse = ", ")))
   }
   if (is_parallel) {
+    pm <- be_results$parallel_model
     extra_params <- c(extra_params,
-                       sprintf("    welch_correction = %s", isTRUE(ac$welch_correction)))
+                       sprintf("    welch_correction = %s", isTRUE(ac$welch_correction)),
+                       sprintf("    group_options = list(include_group = %s, interaction_in_model = %s, assess_interaction = %s)",
+                               isTRUE(pm$include_group), isTRUE(pm$interaction_in_model),
+                               isTRUE(pm$assess_interaction)))
   } else {
     extra_params <- c(extra_params, sprintf("    anova_model   = \"%s\"",
                                              ac$anova_model %||% "fixed"))
@@ -1059,7 +1167,8 @@ generate_sas_style_html_report <- function(be_results,
   # Sourced entirely from the real analysis engine's own per-parameter
   # results (same as the interactive ANOVA Results tab) — see
   # .resolve_param_result() / .section_full_anova() above.
-  full_anova_block <- .section_full_anova(sd, pk_cols, be_results)
+  # Parallel: the model actually used is reported in the parallel section.
+  full_anova_block <- if (is_parallel_run) "" else .section_full_anova(sd, pk_cols, be_results)
 
   # ── Section 4: Intra-subject variability ──────────────────────────────────
   # Not applicable to parallel designs: there is no within-subject repeated
@@ -1137,13 +1246,12 @@ generate_sas_style_html_report <- function(be_results,
       desc_treat_per) else "",
 
     if (nzchar(parallel_block)) paste0(
-      "<h2 class='sas-section'>3. Statistical Method &mdash; Two-Sample t-test</h2>",
+      "<h2 class='sas-section'>3. Statistical Method</h2>",
       parallel_block) else "",
 
     if (nzchar(full_anova_block)) paste0(
       "<h2 class='sas-section'>3. Full ANOVA &mdash; Log-transformed Data</h2>",
-      "<p class='sas-note'>Model: ln(PK) = Sequence + Subject(Sequence) + ",
-      "Period + Treatment. Same Type III SS engine as the interactive ",
+      "<p class='sas-note'>Model: ", .anova_model_terms(be_results), ". Same Type III SS engine as the interactive ",
       "ANOVA Results tab (emmeans-based; matches SAS PROC GLM).</p>",
       full_anova_block) else "",
 

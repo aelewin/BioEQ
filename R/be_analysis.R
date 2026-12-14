@@ -123,7 +123,8 @@ perform_average_be <- function(data, design = "auto", params = list()) {
   # Use existing BE analysis functions
   results <- switch(design,
     "2x2x2" = be_crossover_2x2x2(data, alpha, be_limits, parameters, anova_model, anova_results, be_limits_per_param),
-    "parallel" = be_parallel(data, alpha, be_limits, parameters, welch_correction, be_limits_per_param),
+    "parallel" = be_parallel(data, alpha, be_limits, parameters, welch_correction, be_limits_per_param,
+                             group_options = params$group_options),
     "replicate" = be_replicate(data, alpha, be_limits, parameters, anova_results = anova_results, be_limits_per_param = be_limits_per_param),
     "2x2x3" = be_replicate(data, alpha, be_limits, parameters, anova_results = anova_results, be_limits_per_param = be_limits_per_param),
     "2x2x4" = be_replicate(data, alpha, be_limits, parameters, anova_results = anova_results, be_limits_per_param = be_limits_per_param),
@@ -964,8 +965,17 @@ be_crossover_2x2x2 <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
 be_parallel <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25), 
                        parameters = c("AUC0t", "AUC0inf", "Cmax"), 
                        welch_correction = TRUE,
-                       be_limits_per_param = NULL) {
-  
+                       be_limits_per_param = NULL,
+                       group_options = NULL) {
+
+  # group_options: list(include_group, interaction_in_model, assess_interaction).
+  # Group is only used when the data contain a group column with 2+ levels.
+  has_groups <- parallel_has_groups(data)
+  use_group <- has_groups && isTRUE(group_options$include_group)
+  interaction_in_model <- use_group && isTRUE(group_options$interaction_in_model)
+  assess_interaction <- has_groups && isTRUE(group_options$assess_interaction)
+  parameter_errors <- list()
+
   # For parallel BE analysis, we need raw parameters because log transformation
   # happens inside the analysis function (prepare_parameter_data)
   # Filter to only raw parameters (not log-transformed ones)
@@ -1002,8 +1012,20 @@ be_parallel <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
 
     # Perform parallel group analysis
     tryCatch({
-      param_results <- analyze_parallel_parameter(data, param, alpha, welch_correction)
-      
+      param_results <- if (use_group) {
+        analyze_parallel_group_parameter(data, param, alpha, welch_correction,
+                                         interaction = interaction_in_model)
+      } else {
+        analyze_parallel_parameter(data, param, alpha, welch_correction)
+      }
+      if (!is.null(param_results) && has_groups) {
+        param_results$stats$group_summary <- parallel_group_summary(data, param)
+        if (assess_interaction) {
+          param_results$stats$group_treatment_interaction <-
+            parallel_group_interaction_test(data, param, welch_correction)
+        }
+      }
+
       if (!is.null(param_results)) {
         ci <- param_results$ci
         
@@ -1036,6 +1058,7 @@ be_parallel <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
       }
     }, error = function(e) {
       bioeq_log(sprintf("%s: Error - %s", param, e$message), "ERROR")
+      parameter_errors[[param]] <<- e$message
       # Continue with other parameters
     })
   }
@@ -1055,6 +1078,15 @@ be_parallel <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
     be_limits = be_limits
   )
   
+  result$parallel_model <- list(
+    include_group        = use_group,
+    interaction_in_model = interaction_in_model,
+    assess_interaction   = assess_interaction,
+    welch                = isTRUE(welch_correction),
+    label                = parallel_model_label(use_group, interaction_in_model, isTRUE(welch_correction))
+  )
+  result$parameter_errors <- parameter_errors
+
   bioeq_log("Parallel group analysis completed", "DEBUG")
   return(result)
 }
@@ -1565,6 +1597,233 @@ analyze_parallel_parameter <- function(data, parameter, alpha, welch_correction 
     ci = ci_result,
     stats = stats_result
   ))
+}
+
+# =============================================================================
+# Parallel design with a Group factor
+# =============================================================================
+# Model: ln(PK) = Group + Treatment [+ Group x Treatment] + error.
+#   welch = FALSE: ordinary least squares (lm), common residual variance.
+#   welch = TRUE : generalized least squares (nlme::gls) with a separate
+#                  residual variance for T and R (varIdent), REML, Satterthwaite
+#                  df. With no Group term this reduces to Welch's t-test.
+# The T-R difference is the least-squares-means contrast (emmeans), i.e. the
+# treatment effect averaged with equal weight over groups. Without the
+# interaction term this equals the Treatment coefficient.
+
+# TRUE when `data` has a usable group column (2+ levels).
+parallel_has_groups <- function(data) {
+  "group" %in% names(data) &&
+    length(unique(stats::na.omit(as.character(data$group)))) > 1
+}
+
+# Analysis frame for one parameter: y = ln(PK), trt (R/T), grp.
+.parallel_group_frame <- function(data, parameter) {
+  param_data <- prepare_parameter_data(data, parameter)
+  trt <- as.character(param_data$Treatment)
+  trt[trt %in% c("Test", "T", "test")] <- "T"
+  trt[trt %in% c("Reference", "R", "ref", "reference")] <- "R"
+  d <- data.frame(
+    y   = param_data$log_param,
+    trt = factor(trt, levels = c("R", "T")),
+    grp = as.character(param_data$group),
+    stringsAsFactors = FALSE
+  )
+  d <- d[!is.na(d$trt) & !is.na(d$grp) & is.finite(d$y), , drop = FALSE]
+  d$grp <- factor(d$grp, levels = sort(unique(d$grp)))
+  d
+}
+
+# Fit the parallel group model (lm or gls) on frame `d`.
+.fit_parallel_group_model <- function(d, interaction, welch) {
+  rhs <- if (interaction) "grp + trt + grp:trt" else "grp + trt"
+  f <- stats::as.formula(paste("y ~", rhs))
+  if (welch) {
+    # bquote() puts the literal formula into the call so emmeans can refit it
+    # when computing Satterthwaite df.
+    eval(bquote(nlme::gls(.(f), data = d, weights = nlme::varIdent(form = ~ 1 | trt),
+                          method = "REML")))
+  } else {
+    stats::lm(f, data = d)
+  }
+}
+
+# Type III tests for every term of a fitted parallel group model.
+.parallel_type3_table <- function(fit, d, welch) {
+  jt <- if (welch) {
+    suppressMessages(emmeans::joint_tests(fit, data = d, mode = "satterthwaite"))
+  } else {
+    suppressMessages(emmeans::joint_tests(fit, data = d))
+  }
+  jt <- as.data.frame(jt)
+  label <- c(grp = "Group", trt = "Treatment", "grp:trt" = "Group × Treatment")
+  out <- data.frame(
+    Source = unname(label[jt$`model term`]),
+    term   = jt$`model term`,
+    DF     = jt$df1,
+    DenDF  = jt$df2,
+    F      = jt$F.ratio,
+    p      = jt$p.value,
+    stringsAsFactors = FALSE
+  )
+  if (!welch) {
+    mse <- summary(fit)$sigma^2
+    out$SS <- out$F * out$DF * mse
+    out$MS <- out$SS / out$DF
+  }
+  out[match(intersect(c("grp", "trt", "grp:trt"), out$term), out$term), , drop = FALSE]
+}
+
+#' Per-group descriptive summary for a parallel study (ln scale)
+#'
+#' @return data.frame: Group, n_T, n_R, gm_T, gm_R (geometric means, original
+#'   scale) and ratio_pct (100 * gm_T / gm_R; NA when a treatment is missing)
+parallel_group_summary <- function(data, parameter) {
+  d <- .parallel_group_frame(data, parameter)
+  do.call(rbind, lapply(levels(d$grp), function(g) {
+    yt <- d$y[d$grp == g & d$trt == "T"]
+    yr <- d$y[d$grp == g & d$trt == "R"]
+    data.frame(
+      Group = g, n_T = length(yt), n_R = length(yr),
+      gm_T = if (length(yt)) exp(mean(yt)) else NA_real_,
+      gm_R = if (length(yr)) exp(mean(yr)) else NA_real_,
+      ratio_pct = if (length(yt) && length(yr)) 100 * exp(mean(yt) - mean(yr)) else NA_real_,
+      stringsAsFactors = FALSE
+    )
+  }))
+}
+
+#' Group x Treatment interaction test for a parallel study (supportive)
+#'
+#' Fits ln(PK) = Group + Treatment + Group x Treatment with the same variance
+#' assumption as the BE analysis, using only groups that contain both
+#' treatments, and returns the Type III F-test for Group x Treatment. Does not
+#' affect the BE result.
+#'
+#' @return list(df1, df2, f, p, ss, ms, error_term, groups_used,
+#'   groups_excluded) or NULL if fewer than 2 groups contain both treatments
+parallel_group_interaction_test <- function(data, parameter, welch_correction = TRUE) {
+  d <- .parallel_group_frame(data, parameter)
+  both <- levels(d$grp)[vapply(levels(d$grp), function(g)
+    all(c("R", "T") %in% d$trt[d$grp == g]), logical(1))]
+  excluded <- setdiff(levels(d$grp), both)
+  if (length(both) < 2) return(NULL)
+  d <- d[d$grp %in% both, , drop = FALSE]
+  d$grp <- droplevels(d$grp)
+  tryCatch({
+    fit <- .fit_parallel_group_model(d, interaction = TRUE, welch = welch_correction)
+    tab <- .parallel_type3_table(fit, d, welch_correction)
+    row <- tab[tab$term == "grp:trt", , drop = FALSE]
+    if (nrow(row) != 1) return(NULL)
+    list(
+      df1 = row$DF, df2 = row$DenDF, f = row$F, p = row$p,
+      ss = if (welch_correction) NA_real_ else row$SS,
+      ms = if (welch_correction) NA_real_ else row$MS,
+      error_term = if (welch_correction) "Residual (separate T and R variances, Satterthwaite df)" else "Residual",
+      groups_used = both, groups_excluded = excluded
+    )
+  }, error = function(e) {
+    bioeq_log(sprintf("Group x Treatment test failed for %s: %s", parameter, e$message), "WARNING")
+    NULL
+  })
+}
+
+#' Analyze one parameter of a parallel study with a Group term in the model
+#'
+#' @param interaction Include Group x Treatment in the BE model
+#' @return list(ci, stats) in the same shape as analyze_parallel_parameter(),
+#'   with stats$group_model holding the Type III table, LS means and notes
+analyze_parallel_group_parameter <- function(data, parameter, alpha,
+                                             welch_correction = TRUE,
+                                             interaction = FALSE) {
+  d <- .parallel_group_frame(data, parameter)
+  if (nrow(d) < 4) stop("Insufficient data for parameter: ", parameter)
+
+  has_t <- vapply(levels(d$grp), function(g) any(d$trt[d$grp == g] == "T"), logical(1))
+  has_r <- vapply(levels(d$grp), function(g) any(d$trt[d$grp == g] == "R"), logical(1))
+  single <- levels(d$grp)[!(has_t & has_r)]
+  if (!any(has_t & has_r)) {
+    stop("No group contains both Test and Reference subjects; the treatment effect cannot be estimated with Group in the model.")
+  }
+  if (interaction && length(single) > 0) {
+    stop(sprintf("Group × Treatment in the BE model requires both treatments in every group; group(s) %s contain only one treatment.",
+                 paste(single, collapse = ", ")))
+  }
+  notes <- character(0)
+  if (length(single) > 0) {
+    notes <- c(notes, sprintf(
+      "Group(s) %s contain only one treatment and do not contribute to the Test vs Reference comparison.",
+      paste(single, collapse = ", ")))
+  }
+
+  fit <- .fit_parallel_group_model(d, interaction = interaction, welch = welch_correction)
+  level <- 1 - 2 * alpha
+  emm <- suppressMessages(if (welch_correction) {
+    emmeans::emmeans(fit, ~ trt, data = d, mode = "satterthwaite")
+  } else {
+    emmeans::emmeans(fit, ~ trt, data = d)
+  })
+  diff <- as.data.frame(summary(
+    emmeans::contrast(emm, list("T - R" = c(-1, 1))),
+    infer = c(TRUE, TRUE), level = level))
+  lsm <- as.data.frame(summary(emm, level = level))
+
+  type3 <- .parallel_type3_table(fit, d, welch_correction)
+  residual <- if (welch_correction) {
+    ratio <- stats::coef(fit$modelStruct$varStruct, unconstrained = FALSE, allCoef = TRUE)
+    var_by_trt <- (fit$sigma * ratio)^2
+    list(variance_R = unname(var_by_trt["R"]), variance_T = unname(var_by_trt["T"]))
+  } else {
+    s <- summary(fit)
+    list(df = fit$df.residual, ss = sum(stats::residuals(fit)^2), ms = s$sigma^2)
+  }
+
+  ci_result <- list(
+    point_estimate   = 100 * exp(diff$estimate),
+    ci_lower         = 100 * exp(diff$lower.CL),
+    ci_upper         = 100 * exp(diff$upper.CL),
+    confidence_level = level * 100,
+    t_statistic      = diff$t.ratio,
+    df               = diff$df,
+    p_value          = diff$p.value
+  )
+
+  stats_result <- list(
+    method          = parallel_model_label(TRUE, interaction, welch_correction),
+    degrees_freedom = diff$df,
+    p_value         = diff$p.value,
+    n_test          = sum(d$trt == "T"),
+    n_ref           = sum(d$trt == "R"),
+    group_model = list(
+      welch       = welch_correction,
+      interaction = interaction,
+      n_groups    = nlevels(d$grp),
+      type3       = type3,
+      residual    = residual,
+      lsmeans     = data.frame(Treatment = as.character(lsm$trt), lsmean = lsm$emmean,
+                               se = lsm$SE, df = lsm$df, lower = lsm$lower.CL,
+                               upper = lsm$upper.CL, stringsAsFactors = FALSE),
+      difference  = list(estimate = diff$estimate, se = diff$SE, df = diff$df,
+                         t = diff$t.ratio, p = diff$p.value,
+                         lower = diff$lower.CL, upper = diff$upper.CL, level = level),
+      notes       = notes
+    )
+  )
+
+  list(ci = ci_result, stats = stats_result)
+}
+
+#' Display label for the parallel-design model actually used
+parallel_model_label <- function(include_group, interaction, welch) {
+  if (!include_group) {
+    return(if (welch) "Welch's Two-Sample t-test" else "Student's Two-Sample t-test")
+  }
+  terms <- if (interaction) "Group + Treatment + Group × Treatment" else "Group + Treatment"
+  if (welch) {
+    sprintf("Linear model: %s (separate T and R variances, Satterthwaite df)", terms)
+  } else {
+    sprintf("ANOVA: %s (equal variances)", terms)
+  }
 }
 
 #' Analyze Single Parameter for Replicate Design

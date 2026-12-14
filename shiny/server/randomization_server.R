@@ -400,7 +400,7 @@ randomization_server <- function(id, ss_result = NULL) {
           "</table>",
 
           "<h2>Sequence Balance</h2>",
-          .df_to_html(as.data.frame(table(Stratum = r$schedule$Stratum,
+          .rand_df_to_html(as.data.frame(table(Stratum = r$schedule$Stratum,
                                           Sequence = r$schedule$Sequence))),
 
           "<h2>Verification</h2>",
@@ -409,7 +409,7 @@ randomization_server <- function(id, ss_result = NULL) {
           "</pre>",
 
           "<h2>Randomization Schedule (by Subject)</h2>",
-          .df_to_html(r$schedule),
+          .rand_df_to_html(r$schedule),
 
           "<div class='sig'>",
           "<p><strong>Prepared by:</strong> ___________________________&nbsp;&nbsp;",
@@ -573,7 +573,7 @@ randomization_server <- function(id, ss_result = NULL) {
   x <- gsub(">", "&gt;",  x, fixed = TRUE)
   x
 }
-.df_to_html <- function(df) {
+.rand_df_to_html <- function(df) {
   if (is.null(df) || nrow(df) == 0) return("<p><em>(empty)</em></p>")
   hdr <- paste0("<th>", .escape_html(names(df)), "</th>", collapse = "")
   rows <- vapply(seq_len(nrow(df)), function(i) {

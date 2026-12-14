@@ -158,6 +158,8 @@ build_crossover_anova_tables <- function(model, type3_ss = NULL) {
   if (is.null(seq_t) || is.null(subj_t) || is.null(prd_t) || is.null(drug_t)) return(NULL)
   if (has_grp && (is.null(grp_t) || is.null(grp_seq_t))) return(NULL)
 
+  gxt_t <- if (has_grp) find_term("^grp:drug$|^drug:grp$") else NULL
+
   comprehensive_anova <- if (has_grp) {
     data.frame(
       Source = c("Group", "Sequence", "Group x Sequence", "Subject(Group x Sequence)",
@@ -181,6 +183,15 @@ build_crossover_anova_tables <- function(model, type3_ss = NULL) {
       check.names = FALSE,
       stringsAsFactors = FALSE
     )
+  }
+  if (!is.null(gxt_t)) {
+    n <- nrow(comprehensive_anova)
+    comprehensive_anova <- rbind(
+      comprehensive_anova[-n, ],
+      data.frame(Source = "Group x Treatment", Df = gxt_t$df, `Sum Sq` = gxt_t$ss,
+                 `Mean Sq` = gxt_t$ms, `F value` = gxt_t$f, `Pr(>F)` = gxt_t$p,
+                 check.names = FALSE, stringsAsFactors = FALSE),
+      comprehensive_anova[n, ])
   }
   rownames(comprehensive_anova) <- comprehensive_anova$Source
 
@@ -631,24 +642,44 @@ compute_replicate_intra_subject_variability <- function(model, is_log_scale = TR
   }, error = function(e) NULL)
 }
 
+# Treatment (T - R) contrast for a model containing grp:drug: the within-group
+# treatment effects averaged with equal weight over groups (the least-squares
+# means difference). Under treatment contrasts this is the drug coefficient plus
+# 1/G of each grp:drug coefficient.
+.group_interaction_treatment_contrast <- function(model, drug_coef_name, anova_model, n_groups) {
+  is_lmer <- anova_model %in% c("satterthwaite", "kenward-roger")
+  beta <- if (anova_model == "fixed") stats::coef(model)
+          else if (anova_model == "nlme") nlme::fixef(model)
+          else lme4::fixef(model)
+  gxt <- grep(paste0("^grp[^:]*:", drug_coef_name, "$|^", drug_coef_name, ":grp[^:]*$"), names(beta))
+  drug <- which(names(beta) == drug_coef_name)
+  if (length(drug) != 1 || length(gxt) != n_groups - 1 || anyNA(beta[c(drug, gxt)])) {
+    stop("Group x Treatment cannot be estimated from these data.")
+  }
+  L <- stats::setNames(numeric(length(beta)), names(beta))
+  L[drug] <- 1
+  L[gxt] <- 1 / n_groups
+
+  if (is_lmer) {
+    ct <- lmerTest::contest1D(model, L, ddf = if (anova_model == "kenward-roger") "Kenward-Roger" else "Satterthwaite")
+    return(list(estimate = ct$Estimate, se = ct$`Std. Error`, df = ct$df))
+  }
+  ok <- !is.na(beta)
+  V <- as.matrix(stats::vcov(model))
+  V <- V[names(beta)[ok], names(beta)[ok], drop = FALSE]
+  df <- if (anova_model == "fixed") model$df.residual else summary(model)$tTable[drug_coef_name, "DF"]
+  list(estimate = sum(L[ok] * beta[ok]),
+       se = sqrt(as.numeric(t(L[ok]) %*% V %*% L[ok])),
+       df = df)
+}
+
 #' Group x Treatment interaction test — supportive/exploratory analysis only
 #'
-#' Fits a diagnostic-only model containing the Group x Treatment interaction
-#' (BEBAC's / ICH M13A's "Model I") and reports whether it is significant, for the
-#' supportive analysis ICH M13A's final guideline calls for whenever a BE study is
-#' multi-group ("investigation of group x treatment interaction in a supportive
-#' analysis"). This result is NEVER used to determine bioequivalence — the primary
-#' PE/CI always come from the caller's own Model II fit (grp + ... + drug, no
-#' interaction), fit independently of this function; including Group x Treatment in
-#' the model that determines BE biases the treatment effect, per the FDA's May
-#' 2026 final guidance (Statistical Approaches to Establishing Bioequivalence)
-#' and ICH M13A's final guideline. Per the "Group Effect" article at
-#' bebac.at, Group x Treatment should be tested against the between-subject error
-#' (Subject(Group x Sequence) MS) for crossover designs, not the Residual MS —
-#' unlike Sequence/Period/Treatment, which are tested against Residual MS by SAS
-#' convention. Parallel designs have no repeated-measures structure, so the
-#' ordinary within-model F-test (against Residual MS) is the correct — and only —
-#' option there.
+#' Fits a model containing the Group x Treatment interaction and tests that term
+#' against the residual mean square. In a crossover every subject receives both
+#' treatments, so Group x Treatment is a within-subject effect (the same error
+#' term as Treatment); Group and Sequence are the between-subject effects tested
+#' against Subject(Group x Sequence). The result never changes PE/CI.
 #'
 #' @param complete_data Data frame with `grp` and `drug` factor columns already set
 #'   (and, for crossover, `seq`/`prd`/`subj`), as prepared by `perform_simple_anova()`
@@ -701,21 +732,11 @@ compute_group_treatment_interaction <- function(complete_data, param, study_desi
     gt_t <- find_term("^grp:drug$|^drug:grp$")
     if (is.null(gt_t)) return(NULL)
 
-    if (study_design == "crossover") {
-      subj_t <- find_term("grp.*seq.*subj|grp.*subj.*seq|subj.*grp.*seq")
-      if (is.null(subj_t)) return(NULL)
-      f_val <- gt_t$ms / subj_t$ms
-      p_val <- pf(f_val, gt_t$df, subj_t$df, lower.tail = FALSE)
-      list(df1 = gt_t$df, df2 = subj_t$df, f = f_val, p = p_val,
-           ss = gt_t$ss, ms = gt_t$ms,
-           error_term = "Subject(Group x Sequence)")
-    } else {
-      f_val <- gt_t$ms / ms_resid
-      p_val <- pf(f_val, gt_t$df, df_resid, lower.tail = FALSE)
-      list(df1 = gt_t$df, df2 = df_resid, f = f_val, p = p_val,
-           ss = gt_t$ss, ms = gt_t$ms,
-           error_term = "Residual")
-    }
+    f_val <- gt_t$ms / ms_resid
+    p_val <- pf(f_val, gt_t$df, df_resid, lower.tail = FALSE)
+    list(df1 = gt_t$df, df2 = df_resid, f = f_val, p = p_val,
+         ss = gt_t$ss, ms = gt_t$ms,
+         error_term = "Residual")
   }, error = function(e) {
     bioeq_log(sprintf("Group x Treatment supportive test failed for %s: %s", param, e$message), "WARNING")
     NULL
@@ -726,7 +747,8 @@ compute_group_treatment_interaction <- function(complete_data, param, study_desi
 perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", random_effects = "(1|subject)",
                                 include_group = FALSE,
                                 include_group_treatment_interaction = FALSE,
-                                alpha = 0.1) {
+                                alpha = 0.1,
+                                include_group_treatment_in_model = FALSE) {
   
   # Validate alpha and derive CI level
   if (is.null(alpha) || is.na(alpha) || alpha <= 0 || alpha >= 1) alpha <- 0.1
@@ -821,11 +843,15 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
   # final guideline) - there is deliberately no "random group" option; treating
   # group as random is not what any regulatory source recommends.
   has_groups <- FALSE
+  # grp is also needed by the supportive interaction test, which runs whether or
+  # not Group is in the BE model.
+  group_available <- "group" %in% names(nca_data) &&
+    length(unique(nca_data$group[!is.na(nca_data$group)])) > 1
+  if (group_available) nca_data$grp <- as.factor(nca_data$group)
   if ("group" %in% names(nca_data) && include_group) {
     unique_groups <- unique(nca_data$group[!is.na(nca_data$group)])
     if (length(unique_groups) > 1) {
       has_groups <- TRUE
-      nca_data$grp <- as.factor(nca_data$group)
       bioeq_log(sprintf(
         "Group factor detected (%d levels: %s) - Model II (fixed) | G x T supportive test=%s",
         length(unique_groups), paste(unique_groups, collapse = ", "),
@@ -833,6 +859,16 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
     }
   }
   
+  # Group x Treatment as a term of the BE model (crossover only here; the
+  # parallel BE result comes from be_parallel()).
+  gxt_in_model <- has_groups && include_group_treatment_in_model && study_design == "crossover"
+  if (gxt_in_model) {
+    cells <- table(droplevels(nca_data$grp), nca_data$seq)
+    if (any(cells == 0)) {
+      stop("Group x Treatment in the BE model requires both sequences in every group.")
+    }
+  }
+
   # Initialize results list
   anova_results <- list()
   
@@ -917,7 +953,8 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
           } else {
             # Crossover: Parameter ~ sequence + subject %in% sequence + period + treatment [+ group]
             formula_str <- if (has_groups) {
-              sprintf("%s ~ grp + seq + grp:seq + subj:(grp:seq) + grp:prd + drug", param)
+              paste0(sprintf("%s ~ grp + seq + grp:seq + subj:(grp:seq) + grp:prd + drug", param),
+                     if (gxt_in_model) " + grp:drug" else "")
             } else {
               sprintf("%s ~ seq + subj:seq + prd + drug", param)
             }
@@ -1057,7 +1094,8 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
             }
           } else {
             formula_str <- if (has_groups) {
-              sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug", param)
+              paste0(sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug", param),
+                     if (gxt_in_model) " + grp:drug" else "")
             } else {
               sprintf("%s ~ seq + prd + drug", param)
             }
@@ -1129,6 +1167,14 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
           }, error = function(e) {
             anova_table
           })
+          if (gxt_in_model) {
+            # nlme's marginal tests depend on the contrast coding once an
+            # interaction is present; use equal-weight (Type III) tests instead.
+            jt <- suppressMessages(emmeans::joint_tests(model, data = complete_data))
+            type3_ss <- data.frame(numDF = jt$df1, denDF = jt$df2, `F-value` = jt$F.ratio,
+                                   `p-value` = jt$p.value, check.names = FALSE,
+                                   row.names = jt$`model term`)
+          }
 
           # Create comprehensive ANOVA table (Model/Error/Corrected Total) for nlme
           # For mixed models, we focus on fixed effects.
@@ -1208,7 +1254,8 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
             }
           } else {
             formula_str <- if (has_groups) {
-              sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug + %s", param, random_effects)
+              paste0(sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug + %s", param, random_effects),
+                     if (gxt_in_model) " + grp:drug" else "")
             } else {
               sprintf("%s ~ seq + prd + drug + %s", param, random_effects)
             }
@@ -1301,7 +1348,8 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
             }
           } else {
             formula_str <- if (has_groups) {
-              sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug + %s", param, random_effects)
+              paste0(sprintf("%s ~ grp + seq + grp:seq + grp:prd + drug + %s", param, random_effects),
+                     if (gxt_in_model) " + grp:drug" else "")
             } else {
               sprintf("%s ~ seq + prd + drug + %s", param, random_effects)
             }
@@ -1453,6 +1501,21 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
           format(treatment_pval, digits = 4)), "DEBUG")
       }
       
+      # With Group x Treatment in the model the drug coefficient is only the
+      # first group's effect; replace it with the equal-weight T - R contrast.
+      if (gxt_in_model) {
+        ct <- .group_interaction_treatment_contrast(model, drug_coef_name, anova_model,
+                                                    nlevels(droplevels(complete_data$grp)))
+        treatment_coef <- ct$estimate
+        treatment_se   <- ct$se
+        treatment_pval <- 2 * pt(abs(ct$estimate / ct$se), ct$df, lower.tail = FALSE)
+        residual_df <- df_residual <- ct$df
+        t_crit <- qt(1 - (1 - ci_level) / 2, ct$df)
+        pe_estimate <- 100 * exp(ct$estimate)
+        ci_lower <- 100 * exp(ct$estimate - t_crit * ct$se)
+        ci_upper <- 100 * exp(ct$estimate + t_crit * ct$se)
+      }
+
       # Calculate parameter mean from observed data or fitted values
       param_mean <- tryCatch({
         if (!is.null(model)) {
@@ -1522,7 +1585,7 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
       # (pe_estimate/ci_lower/ci_upper/model are never touched by this); see
       # compute_group_treatment_interaction()'s docs for why this must stay
       # separate from the BE-determining model.
-      group_treatment_interaction <- if (has_groups && include_group_treatment_interaction) {
+      group_treatment_interaction <- if (group_available && include_group_treatment_interaction) {
         compute_group_treatment_interaction(complete_data, param, study_design)
       } else {
         NULL
@@ -1536,6 +1599,7 @@ perform_simple_anova <- function(nca_data, parameters, anova_model = "fixed", ra
         anova_comprehensive = comprehensive_anova,  # Model/Error/Corrected Total
         type3_ss = type3_ss,                    # Type III SS (marginal)
         group_treatment_interaction = group_treatment_interaction,  # supportive-only diagnostic; see above
+        interaction_in_model = gxt_in_model,
         summary = model_summary,
         aic = model_aic,
         n_observations = nrow(complete_data),

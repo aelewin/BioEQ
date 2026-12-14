@@ -465,7 +465,7 @@ tagList(
               conditionalPanel(
                 condition = "output.study_design_detected && output.detected_design_type == 'parallel'",
                 div(
-                  h6(tags$strong("Variance assumption (t-test)"),
+                  h6(tags$strong("Variance assumption"),
                      help_icon("welch_correction", help_texts$welch_correction$tooltip,
                               help_texts$welch_correction$title, help_texts$welch_correction$content)
                   ),
@@ -478,9 +478,6 @@ tagList(
                     ),
                     selected = TRUE,
                     inline = FALSE
-                  ),
-                  div(style = "font-size: 11px; color: #666; margin-top: 5px;",
-                    "\U0001F512 Fixed effects (t-test) automatically selected for parallel designs."
                   )
                 )
               ),
@@ -588,32 +585,40 @@ tagList(
               # ===============================================================
               conditionalPanel(
                 condition = "output.groups_detected && output.is_non_replicate_design && input.be_analysis_type == 'ABE'",
-                div(style = "margin-top: 10px; padding: 10px; background-color: #d1ecf1; border-radius: 5px; border-left: 3px solid #17a2b8;",
-                  h6("Group Effects", style = "margin-bottom: 5px; font-weight: bold; color: #0c5460;"),
-                  checkboxInput(
-                    "include_group",
-                    "Include Group in Model",
-                    value = TRUE
+                div(class = "group-effects-compact",
+                  tags$style(HTML("
+                    .group-effects-compact { margin-top: 8px; padding: 6px 10px; background-color: #d1ecf1;
+                                             border-radius: 4px; border-left: 3px solid #17a2b8; font-size: 12px; }
+                    .group-effects-compact .form-group, .group-effects-compact .checkbox { margin: 0; }
+                    .group-effects-compact .checkbox label { min-height: 0; line-height: 1.7; }
+                    .group-effects-compact .checkbox input { margin-top: 4px; }
+                  ")),
+                  div(style = "display: flex; font-weight: bold; color: #0c5460;",
+                    "Group Effects",
+                    conditionalPanel(
+                      condition = "output.detected_design_type == 'parallel'",
+                      help_icon("group_terms_parallel", paste(
+                        "Model: ln(PK) = Group + Treatment (Group unticked: two-sample t-test).",
+                        "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs both treatments.",
+                        "Interaction test: does not change the BE result."))
+                    ),
+                    conditionalPanel(
+                      condition = "output.detected_design_type != 'parallel'",
+                      help_icon("group_terms_crossover", paste(
+                        "Model: Group, Sequence, Sequence x Group, Subject(Sequence x Group), Period(Group), Treatment.",
+                        "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs both sequences.",
+                        "Interaction test: does not change the BE result."))
+                    )
                   ),
-                  div(style = "font-size: 11px; color: #0c5460; margin-top: 5px;",
-                    "Groups detected in data. Adds Group as a fixed effect (“Model II”) — Group, Sequence × Group, and Period nested within Group for crossover designs; Group alongside Treatment for parallel designs — per ICH M13A’s guidance for multi-group BE studies. This is the model used to determine bioequivalence."
-                  ),
+                  checkboxInput("include_group", "Include Group in model", value = TRUE),
                   conditionalPanel(
                     condition = "input.include_group",
-                    div(style = "margin-top: 10px; padding-top: 10px; border-top: 1px dashed #99d3e0;",
-                      checkboxInput(
-                        "include_group_treatment_interaction",
-                        "Test Group × Treatment Interaction (supportive analysis only)",
-                        value = FALSE
-                      ),
-                      div(style = "font-size: 11px; color: #0c5460; margin-top: 5px;",
-                        icon("triangle-exclamation"), " Reported as a separate diagnostic — ",
-                        tags$b("never used to determine bioequivalence"), ". Per ICH M13A, Group × Treatment ",
-                        "must stay out of the model that determines BE; this only evaluates whether the treatment ",
-                        "effect looks heterogeneous across groups."
-                      )
-                    )
-                  )
+                    checkboxInput("include_group_treatment_in_model",
+                                  "Include Group \u00d7 Treatment in BE model", value = FALSE)
+                  ),
+                  # Supportive test: independent of the two options above.
+                  checkboxInput("include_group_treatment_interaction",
+                                "Test Group \u00d7 Treatment interaction (supportive)", value = FALSE)
                 )
               )
             ),
