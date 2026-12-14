@@ -1054,20 +1054,7 @@ format_parallel_results <- function(param_name, be_res) {
     )
   }
   
-  # Info note
-  info_note <- div(class = "alert alert-info",
-    h6(icon("info-circle"), " About Parallel Group Analysis"),
-    p("Parallel group bioequivalence was assessed using a two-sample t-test on log-transformed data. ",
-      if (grepl("Welch", method_name, ignore.case = TRUE)) {
-        "Welch's approximation was used for unequal variances (recommended). "
-      } else {
-        "Equal variances were assumed (Student's t-test). "
-      },
-      "No ANOVA table is produced for parallel designs; the t-test provides the treatment comparison directly."
-    )
-  )
-  
-  return(tagList(summary_card, log_scale_panel, info_note))
+  return(tagList(summary_card, log_scale_panel))
 }
 
 results_dashboard_server <- function(id, be_results, nca_results, analysis_config, carryover_results = NULL, missing_data_log = NULL) {

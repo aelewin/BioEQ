@@ -438,29 +438,6 @@ tagList(
                     selected = "50"
                   )
                 )
-              ),
-              
-              # Parallel Design Statistical Method Selection
-              conditionalPanel(
-                condition = "output.is_parallel_design == true",
-                div(style = "margin-top: 20px; padding: 15px; background-color: #f1f8ff; border: 1px solid #b8daff; border-radius: 5px;",
-                  h6(tags$strong("Parallel Design Statistical Method"), 
-                     help_icon("welch_correction", help_texts$welch_correction$tooltip, 
-                              help_texts$welch_correction$title, help_texts$welch_correction$content),
-                     style = "color: #004085; margin-bottom: 10px;"
-                  ),
-                  radioButtons(
-                    "welch_correction_be",
-                    "Variance assumption for bioequivalence testing:",
-                    choices = list(
-                      "Welch correction (recommended)" = TRUE,
-                      "Equal variances assumption" = FALSE
-                    ),
-                    selected = TRUE,
-                    inline = FALSE
-                  ),
-                  helpText("Welch correction is preferred for parallel designs as it does not assume equal variances between groups.")
-                )
               )
             )
           )
@@ -488,14 +465,22 @@ tagList(
               conditionalPanel(
                 condition = "output.study_design_detected && output.detected_design_type == 'parallel'",
                 div(
-                  selectInput(
-                    "anova_model_parallel",
+                  h6(tags$strong("Variance assumption (t-test)"),
+                     help_icon("welch_correction", help_texts$welch_correction$tooltip,
+                              help_texts$welch_correction$title, help_texts$welch_correction$content)
+                  ),
+                  radioButtons(
+                    "welch_correction_be",
                     label = NULL,
-                    choices = list("Fixed Effects (lm)" = "fixed"),
-                    selected = "fixed"
+                    choices = list(
+                      "Welch correction (recommended)" = TRUE,
+                      "Equal variances assumption" = FALSE
+                    ),
+                    selected = TRUE,
+                    inline = FALSE
                   ),
                   div(style = "font-size: 11px; color: #666; margin-top: 5px;",
-                    "\U0001F512 Fixed effects model automatically selected for parallel designs."
+                    "\U0001F512 Fixed effects (t-test) automatically selected for parallel designs."
                   )
                 )
               ),
