@@ -1739,7 +1739,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
     # Individual subject interpretation - moved to PK Parameters tab
     
     # ── Missing Data Summary output ──
-    output$missing_data_summary <- renderUI({
+    # Concentration-level missing data (concentration-time uploads only)
+    concentration_missing_summary <- function() {
       log_data <- NULL
       if (!is.null(missing_data_log)) {
         tryCatch({
@@ -1870,8 +1871,57 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       }
       
       do.call(div, summary_elements)
+    }
+
+    output$missing_data_summary <- renderUI({
+      mp <- be_results()$missing_periods
+      if (is.null(mp)) return(concentration_missing_summary())
+
+      sub_box <- function(title, ...) div(
+        style = "border: 1px solid #dee2e6; border-radius: 5px; padding: 12px; margin-bottom: 12px;",
+        h5(title, style = "margin-top: 0; font-weight: 600;"), ...)
+
+      periods_body <- if (!mp$applicable) {
+        p("Not applicable: the dataset has no Period column.", style = "margin-bottom: 0;")
+      } else if (is.null(mp$table)) {
+        div(class = "alert alert-success", style = "margin-bottom: 0;",
+            icon("check-circle"), tags$strong(" No Missing Periods"))
+      } else {
+        tagList(
+          div(class = "alert alert-warning", style = "padding: 10px; margin-bottom: 10px;",
+              icon("exclamation-triangle"),
+              tags$strong(sprintf(" %d subject(s) with missing period(s)", nrow(mp$table)))),
+          div(style = "max-height: 300px; overflow-y: auto;",
+              tags$table(class = "table table-striped table-condensed", style = "margin-bottom: 0;",
+                tags$thead(tags$tr(lapply(names(mp$table), tags$th))),
+                tags$tbody(lapply(seq_len(nrow(mp$table)), function(i)
+                  tags$tr(lapply(unname(unlist(mp$table[i, ])), tags$td))))))
+        )
+      }
+
+      tagList(
+        if (mp$is_concentration) sub_box("Concentration Data", concentration_missing_summary()),
+        sub_box("Periods", periods_body)
+      )
     })
     
+    # Outlier detection summary (only when the option was run)
+    output$outlier_summary <- renderUI({
+      oa <- be_results()$outlier_analysis
+      if (is.null(oa)) return(NULL)
+      tab <- outlier_summary_table(oa)
+      tagList(br(), div(class = "summary-card",
+        h4("Outlier Detection Summary"),
+        tags$table(class = "table table-striped table-condensed",
+          tags$thead(tags$tr(lapply(names(tab), tags$th))),
+          tags$tbody(lapply(seq_len(nrow(tab)), function(i)
+            tags$tr(lapply(unname(unlist(tab[i, ])), tags$td))))),
+        p(class = "text-muted", sprintf(
+          "replicateBE, studentized residuals of the Reference model, fence %s \u00d7 IQR. CVwR without Outliers excludes the listed subjects; the BE analysis includes all data.",
+          format(oa$fence)))
+      ))
+    })
+
     # Carryover summary output
     output$carryover_summary <- renderUI({
       if (is.null(carryover_results) || is.null(carryover_results())) {

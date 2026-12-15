@@ -190,6 +190,180 @@ perform_rsabe_placeholder <- function(data, design = "auto", params = list()) {
 #' @param params Analysis parameters (including abel_method: "A" or "B")
 #' @return ABEL analysis results
 #' @export
+# Prepare data for replicateBE (expects lowercase: subject, period, sequence, treatment, PK)
+# IMPORTANT: replicateBE requires the sequence string to use the SAME letters as the
+# treatment column (e.g. treatment in {T,R} ⇒ sequence like "TRTR"/"RTRT").
+# If the upstream Sequence column uses different codes (e.g. "ABAB"/"BABA"), info.design()
+# cannot map sequence positions to treatments and method.A/B fails with
+# "missing value where TRUE/FALSE needed".
+#
+# Strategy (handles partial-data subjects without dropping them):
+#   1. For each unique value in the original Sequence column, look at any
+#      subject in that group with a COMPLETE period set; reconstruct the
+#      T/R-letter sequence from their ordered (Period, Treatment) pairs.
+#   2. Map every subject (including those missing periods) to the canonical
+#      sequence string of their group. This way a subject with only periods
+#      1–2 in group "ABAB" still gets sequence="TRTR", which is what
+#      replicateBE::info.design() needs.
+rbe_replicate_data <- function(data, param_to_use) {
+  .trt_chars <- as.character(data$Treatment)
+  .subj_chr  <- as.character(data$Subject)
+  .seq_orig  <- as.character(data$Sequence)
+  .per_num   <- suppressWarnings(as.numeric(as.character(data$Period)))
+
+  # periods-per-subject and full count
+  .periods_per_subject <- tapply(.per_num, .subj_chr, function(p) length(unique(p)))
+  .full_n_periods <- max(.periods_per_subject, na.rm = TRUE)
+
+  # Build canonical mapping: orig-sequence-code -> "TRTR"-style string.
+  # If the upstream Sequence column already uses Treatment-letter codes AND
+  # has the correct length, USE IT AS-IS. Reconstructing from a single
+  # subject's observed (period,treatment) pairs is unsafe when no subject
+  # in the group has a complete period set (would yield truncated codes
+  # like "RR" from incomplete RRT subjects → replicateBE then fails with
+  # "the condition has length > 1").
+  .trt_letters <- unique(.trt_chars)
+  .canonical_map <- list()
+  for (g in unique(.seq_orig)) {
+    g_chars <- strsplit(as.character(g), "")[[1]]
+    if (length(g_chars) == .full_n_periods &&
+        all(g_chars %in% .trt_letters)) {
+      .canonical_map[[g]] <- as.character(g)
+      next
+    }
+    idx_g <- which(.seq_orig == g)
+    subjs_g <- unique(.subj_chr[idx_g])
+    # prefer a subject with all periods present
+    chosen_subj <- NULL
+    for (s in subjs_g) {
+      if (isTRUE(.periods_per_subject[[s]] == .full_n_periods)) {
+        chosen_subj <- s; break
+      }
+    }
+    if (is.null(chosen_subj)) chosen_subj <- subjs_g[1]
+    idx_s <- which(.subj_chr == chosen_subj)
+    ord <- order(.per_num[idx_s])
+    .canonical_map[[g]] <- paste(.trt_chars[idx_s][ord], collapse = "")
+  }
+
+  .new_sequence <- vapply(.seq_orig, function(g) .canonical_map[[g]], character(1))
+
+  bioeq_log(sprintf("Sequence map (orig -> reconstructed T/R): %s",
+                     paste0(names(.canonical_map), "->", unlist(.canonical_map), collapse = ", ")), "DEBUG")
+
+  replicate_data <- data.frame(
+    subject = as.factor(data$Subject),
+    period = as.factor(data$Period),
+    sequence = as.factor(.new_sequence),
+    treatment = as.factor(data$Treatment),
+    PK = as.numeric(data[[param_to_use]]),
+    stringsAsFactors = FALSE
+  )
+
+  replicate_data
+}
+
+# Outlier detection for replicate designs, by replicateBE (ola = TRUE): studentized
+# residuals of the Reference-only model, boxplot fence x IQR. Informational only:
+# the BE analysis keeps all data. CVwR is replicateBE's recalculated value without
+# the outlying subjects. The box plot is the PNG written by replicateBE, which it
+# only draws when an outlier is found.
+detect_replicate_outliers <- function(data, param_cols, fence = 2) {
+  out_dir <- tempfile("outlier_")
+  dir.create(out_dir)
+  on.exit(unlink(out_dir, recursive = TRUE), add = TRUE)
+  results <- list()
+  for (p in param_cols) {
+    base <- sub("^(ln|log)", "", p)
+    col <- if (base %in% names(data)) base else p
+    res <- tryCatch({
+      rd <- rbe_replicate_data(data, col)
+      # ln-only input: back-transform, replicateBE takes the raw scale
+      if (col != base) rd$PK <- exp(rd$PK)
+      rd <- rd[!is.na(rd$PK), ]
+      # replicateBE takes residuals by row position: sort by subject and period
+      rd <- rd[order(rd$subject, as.numeric(as.character(rd$period))), ]
+      file <- paste0("ola_", base)
+      utils::write.csv(rd, file.path(out_dir, paste0(file, ".csv")),
+                       row.names = FALSE, quote = FALSE)
+      # replicateBE closes its plot with dev.off(dev.list()["png"]), which fails
+      # when another device is open and none is named "png" (the macOS default
+      # is "quartz_off_screen"). The cairo type is named "png".
+      open_devices <- grDevices::dev.list()
+      bitmap_type <- if (capabilities("cairo")) options(bitmapType = "cairo")
+      r <- tryCatch(
+        replicateBE::method.A(
+          path.in = paste0(out_dir, "/"), path.out = paste0(out_dir, "/"),
+          file = file, ext = "csv", print = FALSE, details = TRUE,
+          regulator = "EMA", ola = TRUE, fence = fence, plot.bxp = TRUE),
+        finally = {
+          for (d in setdiff(grDevices::dev.list(), open_devices)) grDevices::dev.off(d)
+          if (!is.null(bitmap_type)) options(bitmap_type)
+        })
+      subj <- character(0)
+      if ("outlier" %in% names(r) && !is.na(r[1, "outlier"])) {
+        subj <- strsplit(as.character(r[1, "outlier"]), "|", fixed = TRUE)[[1]]
+      }
+      png_file <- file.path(out_dir, paste0(file, "_boxplot.png"))
+      list(subjects = subj,
+           sequences = as.character(rd$sequence[match(subj, as.character(rd$subject))]),
+           cv_wr_without = if (length(subj)) r[1, "CVwR.rec(%)"],
+           png = if (file.exists(png_file)) readBin(png_file, "raw", file.size(png_file)))
+    }, error = function(e) {
+      bioeq_log(sprintf("Outlier detection failed for %s: %s", base, e$message), "ERROR")
+      list(error = e$message)
+    })
+    results[[base]] <- res
+  }
+  list(fence = fence, parameters = results)
+}
+
+# Subject-periods with no observed value (no rows, or every concentration / PK
+# value blank), against all periods present in the dataset.
+find_missing_periods <- function(data) {
+  cols <- stats::setNames(names(data), tolower(names(data)))
+  is_conc <- "concentration" %in% names(cols)
+  if (!all(c("subject", "period") %in% names(cols))) {
+    return(list(is_concentration = is_conc, applicable = FALSE, table = NULL))
+  }
+  subject <- as.character(data[[cols[["subject"]]]])
+  period  <- as.character(data[[cols[["period"]]]])
+  value_cols <- if (is_conc) cols[["concentration"]] else
+    grep("^(ln|log)?(auc|cmax|tmax|pauc)", names(data), ignore.case = TRUE, value = TRUE)
+  observed <- if (length(value_cols)) {
+    Reduce(`|`, lapply(data[value_cols], function(v) !is.na(v) & as.character(v) != ""))
+  } else rep(TRUE, nrow(data))
+
+  natural <- function(x) x[order(suppressWarnings(as.numeric(x)), x)]
+  periods <- natural(unique(period[!is.na(period)]))
+  have <- unique(paste(subject, period, sep = "\r")[observed])
+  seq_col <- if ("sequence" %in% names(cols)) as.character(data[[cols[["sequence"]]]])
+  rows <- lapply(natural(unique(subject)), function(s) {
+    miss <- periods[!paste(s, periods, sep = "\r") %in% have]
+    if (!length(miss)) return(NULL)
+    data.frame(Subject = s,
+               Sequence = if (is.null(seq_col)) "\u2014" else seq_col[match(s, subject)],
+               `Missing Period(s)` = paste(miss, collapse = ", "),
+               check.names = FALSE, stringsAsFactors = FALSE)
+  })
+  list(is_concentration = is_conc, applicable = TRUE, table = do.call(rbind, rows))
+}
+
+# One row per parameter, shared by the results tab and the HTML report
+outlier_summary_table <- function(oa) {
+  rows <- lapply(names(oa$parameters), function(nm) {
+    r <- oa$parameters[[nm]]
+    found <- if (!is.null(r$error)) paste("Not available:", r$error)
+             else if (length(r$subjects) == 0) "None"
+             else paste(sprintf("%s (%s)", r$subjects, r$sequences), collapse = ", ")
+    data.frame(`PK Parameter` = nm, `Outlying Subjects (Sequence)` = found,
+               `CVwR without Outliers (%)` = if (is.null(r$cv_wr_without)) "\u2014"
+                                             else sprintf("%.2f", r$cv_wr_without),
+               check.names = FALSE, stringsAsFactors = FALSE)
+  })
+  do.call(rbind, rows)
+}
+
 # ---------------------------------------------------------------------------
 # ABEL helpers shared by the replicateBE path and abel_bioeq_engine()
 # ---------------------------------------------------------------------------
@@ -244,7 +418,7 @@ abel_decision <- function(pe_pct, lo_pct, hi_pct, lim_ratio) {
 # Returns the replicateBE-style result row plus the pieces perform_abel() uses.
 # ---------------------------------------------------------------------------
 abel_bioeq_engine <- function(param_anova, alpha = 0.05, regulator = "EMA",
-                              ola = FALSE, fence = 2, design_type = NA_character_) {
+                              design_type = NA_character_) {
   if (is.null(param_anova) || !is.null(param_anova$error)) {
     stop("ANOVA results for this parameter are not available: ", param_anova$error %||% "")
   }
@@ -265,34 +439,6 @@ abel_bioeq_engine <- function(param_anova, alpha = 0.05, regulator = "EMA",
   cvwt <- if (!is.na(rep_info$s2_wT)) rep_info$cv_wT / 100 else NA_real_
   lim <- as.numeric(PowerTOST::scABEL(CV = cvwr, regulator = regulator))
 
-  # Outlier analysis on the Reference model (replicateBE semantics)
-  ol_subj <- character(0); cvwr_rec <- NA_real_; lim_rec <- c(NA_real_, NA_real_)
-  ref_lvl <- rep_info$ref_label
-  if (isTRUE(ola)) {
-    rd <- vd[as.character(vd$drug) == ref_lvl & is.finite(vd[[yc]]), , drop = FALSE]
-    rd <- rd[order(as.character(rd$subj), as.character(rd$prd)), , drop = FALSE]
-    rd$y <- rd[[yc]]; rd$subj <- factor(rd$subj); rd$prd <- factor(rd$prd)
-    has_grp <- "grp" %in% names(rd) && length(unique(rd$grp)) > 1
-    one_seq <- length(unique(rd$seq)) < 2
-    f <- paste("y ~", if (one_seq) "subj" else "seq + subj:seq", "+",
-               if (has_grp) "grp:prd" else "prd")
-    rownames(rd) <- NULL
-    m <- stats::lm(stats::as.formula(f), data = rd)
-    sr <- stats::rstudent(m); sr <- sr[!is.na(sr)]; sr <- sr[sr != 0]
-    sr <- sr[c(TRUE, FALSE)]
-    bp <- grDevices::boxplot.stats(sr, coef = fence)
-    out_rows <- names(sr)[sr %in% bp$out]
-    if (length(out_rows) > 0) {
-      ol_subj <- unique(as.character(rd[as.integer(out_rows), "subj"]))
-      rd2 <- vd[!(as.character(vd$subj) %in% ol_subj), , drop = FALSE]
-      rec <- compute_replicate_intra_subject_variability(NULL, TRUE, data = rd2, y_col = yc)
-      if (!is.null(rec) && !is.na(rec$cv_wR)) {
-        cvwr_rec <- rec$cv_wR / 100
-        lim_rec <- as.numeric(PowerTOST::scABEL(CV = cvwr_rec, regulator = "EMA"))
-      }
-    }
-  }
-
   r2 <- function(x) round(100 * x, 2)
   ci_pass  <- r2(lo) >= 100 * lim[1] && r2(hi) <= 100 * lim[2]
   gmr_pass <- r2(pe) >= 80 && r2(pe) <= 125
@@ -305,7 +451,7 @@ abel_bioeq_engine <- function(param_anova, alpha = 0.05, regulator = "EMA",
   }
   row <- data.frame(
     Design = design_type, Method = if (identical(param_anova$anova_method, "fixed")) "A" else "B",
-    n = param_anova$n_subjects, nTT = subj_rep(rep_info$test_label), nRR = subj_rep(ref_lvl),
+    n = param_anova$n_subjects, nTT = subj_rep(rep_info$test_label), nRR = subj_rep(rep_info$ref_label),
     alpha = alpha, DF = df,
     `CVwT(%)` = 100 * cvwt, `CVwR(%)` = 100 * cvwr,
     swT = sqrt(rep_info$s2_wT), swR = sqrt(rep_info$s2_wR),
@@ -318,18 +464,9 @@ abel_bioeq_engine <- function(param_anova, alpha = 0.05, regulator = "EMA",
   if (isTRUE(all.equal(lim, c(0.8, 1.25)))) {
     names(row)[names(row) == "L(%)"] <- "BE.lo(%)"; names(row)[names(row) == "U(%)"] <- "BE.hi(%)"
   }
-  if (length(ol_subj) > 0) {
-    row$outlier <- paste(ol_subj, collapse = "|")
-    row$`CVwR.rec(%)` <- 100 * cvwr_rec
-    row$`L.rec(%)` <- 100 * lim_rec[1]; row$`U.rec(%)` <- 100 * lim_rec[2]
-    ci_rec <- !is.na(lim_rec[1]) && r2(lo) >= 100 * lim_rec[1] && r2(hi) <= 100 * lim_rec[2]
-    row$CI.rec <- if (ci_rec) "pass" else "fail"; row$GMR.rec <- row$GMR
-    row$BE.rec <- if (ci_rec && gmr_pass) "pass" else "fail"
-  }
-
   list(row = row, pe = 100 * pe, lo = 100 * lo, hi = 100 * hi, df = df,
        cv_wr = 100 * cvwr, cv_wt = 100 * cvwt, limits = 100 * lim,
-       be_pass = be_pass, rep_info = rep_info, outliers = ol_subj)
+       be_pass = be_pass, rep_info = rep_info)
 }
 
 perform_abel <- function(data, design = "auto", params = list()) {
@@ -645,8 +782,6 @@ perform_abel <- function(data, design = "auto", params = list()) {
             include_group_treatment_in_model = isTRUE(params$group_options$interaction_in_model))[[ln_param]]
         }
         eng <- abel_bioeq_engine(param_anova, alpha = alpha, regulator = reg$reg,
-                                 ola = isTRUE(params$abel_outlier_analysis),
-                                 fence = params$abel_outlier_fence %||% 2,
                                  design_type = design_info$design_type)
         lim_lo <- eng$limits[1]; lim_hi <- eng$limits[2]
         ci_list[[base_param_name]] <- list(
@@ -689,74 +824,7 @@ perform_abel <- function(data, design = "auto", params = list()) {
     }
     
     tryCatch({
-      # Prepare data for replicateBE (expects lowercase: subject, period, sequence, treatment, PK)
-      # IMPORTANT: replicateBE requires the sequence string to use the SAME letters as the
-      # treatment column (e.g. treatment in {T,R} ⇒ sequence like "TRTR"/"RTRT").
-      # If the upstream Sequence column uses different codes (e.g. "ABAB"/"BABA"), info.design()
-      # cannot map sequence positions to treatments and method.A/B fails with
-      # "missing value where TRUE/FALSE needed".
-      #
-      # Strategy (handles partial-data subjects without dropping them):
-      #   1. For each unique value in the original Sequence column, look at any
-      #      subject in that group with a COMPLETE period set; reconstruct the
-      #      T/R-letter sequence from their ordered (Period, Treatment) pairs.
-      #   2. Map every subject (including those missing periods) to the canonical
-      #      sequence string of their group. This way a subject with only periods
-      #      1–2 in group "ABAB" still gets sequence="TRTR", which is what
-      #      replicateBE::info.design() needs.
-      .trt_chars <- as.character(data$Treatment)
-      .subj_chr  <- as.character(data$Subject)
-      .seq_orig  <- as.character(data$Sequence)
-      .per_num   <- suppressWarnings(as.numeric(as.character(data$Period)))
-
-      # periods-per-subject and full count
-      .periods_per_subject <- tapply(.per_num, .subj_chr, function(p) length(unique(p)))
-      .full_n_periods <- max(.periods_per_subject, na.rm = TRUE)
-
-      # Build canonical mapping: orig-sequence-code -> "TRTR"-style string.
-      # If the upstream Sequence column already uses Treatment-letter codes AND
-      # has the correct length, USE IT AS-IS. Reconstructing from a single
-      # subject's observed (period,treatment) pairs is unsafe when no subject
-      # in the group has a complete period set (would yield truncated codes
-      # like "RR" from incomplete RRT subjects → replicateBE then fails with
-      # "the condition has length > 1").
-      .trt_letters <- unique(.trt_chars)
-      .canonical_map <- list()
-      for (g in unique(.seq_orig)) {
-        g_chars <- strsplit(as.character(g), "")[[1]]
-        if (length(g_chars) == .full_n_periods &&
-            all(g_chars %in% .trt_letters)) {
-          .canonical_map[[g]] <- as.character(g)
-          next
-        }
-        idx_g <- which(.seq_orig == g)
-        subjs_g <- unique(.subj_chr[idx_g])
-        # prefer a subject with all periods present
-        chosen_subj <- NULL
-        for (s in subjs_g) {
-          if (isTRUE(.periods_per_subject[[s]] == .full_n_periods)) {
-            chosen_subj <- s; break
-          }
-        }
-        if (is.null(chosen_subj)) chosen_subj <- subjs_g[1]
-        idx_s <- which(.subj_chr == chosen_subj)
-        ord <- order(.per_num[idx_s])
-        .canonical_map[[g]] <- paste(.trt_chars[idx_s][ord], collapse = "")
-      }
-
-      .new_sequence <- vapply(.seq_orig, function(g) .canonical_map[[g]], character(1))
-
-      bioeq_log(sprintf("Sequence map (orig -> reconstructed T/R): %s",
-                         paste0(names(.canonical_map), "->", unlist(.canonical_map), collapse = ", ")), "DEBUG")
-
-      replicate_data <- data.frame(
-        subject = as.factor(data$Subject),
-        period = as.factor(data$Period),
-        sequence = as.factor(.new_sequence),
-        treatment = as.factor(data$Treatment),
-        PK = as.numeric(data[[param_to_use]]),
-        stringsAsFactors = FALSE
-      )
+      replicate_data <- rbe_replicate_data(data, param_to_use)
 
       # Remove any rows with missing PK values
       replicate_data <- replicate_data[!is.na(replicate_data$PK), ]
@@ -806,11 +874,9 @@ perform_abel <- function(data, design = "auto", params = list()) {
       reg <- abel_regulator(abel_cap_input)
       abel_regulator_code <- reg$code
       
-      abel_ola <- if (!is.null(params$abel_outlier_analysis)) params$abel_outlier_analysis else FALSE
-      abel_fence <- if (!is.null(params$abel_outlier_fence)) params$abel_outlier_fence else 2
       
-      bioeq_log(sprintf("ABEL settings: Cap=%s -> replicateBE regulator=%s (ola=%s, fence=%.1f)",
-                        abel_cap_input, abel_regulator_code, abel_ola, abel_fence), "DEBUG")
+      bioeq_log(sprintf("ABEL settings: Cap=%s -> replicateBE regulator=%s ",
+                        abel_cap_input, abel_regulator_code), "DEBUG")
 
       # replicateBE::method.A() does NOT support regulator="HC" — only method.B() does.
       # If user selected HC + Fixed Effects, auto-fall back to method.B(option=2) (nlme/SAS CONTAIN),
@@ -835,8 +901,6 @@ perform_abel <- function(data, design = "auto", params = list()) {
             alpha = alpha,
             regulator = abel_regulator_code,  # Regulator: EMA, HC, or GCC
             logtrans = !data_is_logged,  # Only log-transform if data is NOT already logged
-            ola = abel_ola,              # Outlier analysis
-            fence = abel_fence           # Outlier detection fence
           )
         }, error = function(e) {
           bioeq_log(sprintf("replicateBE::method.A() failed for %s: %s", param, e$message), "ERROR")
@@ -857,9 +921,7 @@ perform_abel <- function(data, design = "auto", params = list()) {
             alpha = alpha,
             regulator = abel_regulator_code,  # Regulator: EMA, HC, or GCC
             logtrans = !data_is_logged,  # Only log-transform if data is NOT already logged
-            option = df_method,          # DF approximation: 1=Satterthwaite, 2=nlme, 3=KR
-            ola = abel_ola,              # Outlier analysis (boolean)
-            fence = abel_fence           # Outlier detection fence
+            option = df_method           # DF approximation: 1=Satterthwaite, 2=nlme, 3=KR
           )
         }, error = function(e) {
           bioeq_log(sprintf("replicateBE::method.B(option=%d) failed for %s: %s", df_method, param, e$message), "ERROR")

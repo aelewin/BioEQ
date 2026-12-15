@@ -322,7 +322,8 @@ results_dashboard_ui <- function(id) {
                   uiOutput(ns("carryover_summary"))
                 )
               )
-            )
+            ),
+            uiOutput(ns("outlier_summary"))
           ),
 
           # BE Comparison Tab — Test/Reference ratios (individual + overall),

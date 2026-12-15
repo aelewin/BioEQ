@@ -1357,13 +1357,24 @@ observeEvent(input$run_analysis, {
           # ABEL-specific parameters
           abel_eligible_params = analysis_config$abel_eligible_params %||% c("Cmax"),
           abel_upper_cap = if (!is.null(input$abel_upper_cap)) input$abel_upper_cap else "50",
-          abel_outlier_analysis = if (!is.null(input$abel_outlier_analysis)) input$abel_outlier_analysis else FALSE,
-          abel_outlier_fence = if (!is.null(input$abel_outlier_fence)) input$abel_outlier_fence else 2,
           # RSABE-specific parameters
           rsabe_method = analysis_config$rsabe_method %||% "fda_linearized"
         )
       )
       
+      be_analysis_result$missing_periods <- find_missing_periods(values$uploaded_data)
+
+      # Outlier detection (replicate ABE / ABEL, no Group term): informational only
+      outlier_prefix <- switch(analysis_config$be_analysis_type, "ABE" = "abe", "ABEL" = "abel")
+      if (!is.null(outlier_prefix) &&
+          isTRUE(input[[paste0(outlier_prefix, "_outlier_analysis")]]) &&
+          !isTRUE(analysis_config$include_group) &&
+          "Period" %in% names(be_data) && length(unique(be_data$Period)) > 2) {
+        fence <- input[[paste0(outlier_prefix, "_outlier_fence")]]
+        be_analysis_result$outlier_analysis <- detect_replicate_outliers(
+          be_data, valid_params, fence = if (isTRUE(is.finite(fence))) fence else 2)
+      }
+
       # Store the real BE analysis results and merge ANOVA results
       values$be_results <- be_analysis_result
 

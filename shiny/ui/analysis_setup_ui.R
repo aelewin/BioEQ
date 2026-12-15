@@ -740,6 +740,20 @@ tagList(
                       )
                     )
                   )
+                ),
+                conditionalPanel(
+                  condition = "output.is_non_replicate_design == false && !input.include_group",
+                  hr(style = "margin: 15px 0;"),
+                  fluidRow(
+                    title = "replicateBE: studentized residuals of the Reference model. All data are kept.",
+                    column(7, checkboxInput("abe_outlier_analysis", "Outlier detection", value = FALSE)),
+                    column(5,
+                      conditionalPanel(
+                        condition = "input.abe_outlier_analysis",
+                        numericInput("abe_outlier_fence", "Fence (\u00d7 IQR)", value = 2, min = 1.5, max = 3, step = 0.5)
+                      )
+                    )
+                  )
                 )
               )
             )
@@ -784,26 +798,18 @@ tagList(
                     div(id = "confidence_display_abel", style = "margin-top: 8px; color: #6c757d;")
                   )
                 ),
-                hr(style = "margin: 15px 0;"),
-                
-                # Outlier analysis
-                checkboxInput(
-                  "abel_outlier_analysis",
-                  "Enable outlier detection (studentized residuals)",
-                  value = FALSE
-                ),
                 conditionalPanel(
-                  condition = "input.abel_outlier_analysis",
-                  div(style = "margin-left: 20px; margin-top: 8px; padding: 10px; background-color: #fff; border-radius: 4px;",
-                    numericInput(
-                      "abel_outlier_fence",
-                      "Outlier detection fence (IQR multiplier):",
-                      value = 2,
-                      min = 1.5,
-                      max = 3,
-                      step = 0.5
-                    ),
-                    helpText("Multiplier of the interquartile range. Higher values = fewer outliers detected. Default: 2 (Tukey's rule).")
+                  condition = "output.is_non_replicate_design == false && !input.include_group",
+                  hr(style = "margin: 15px 0;"),
+                  fluidRow(
+                    title = "replicateBE: studentized residuals of the Reference model. All data are kept.",
+                    column(7, checkboxInput("abel_outlier_analysis", "Outlier detection", value = FALSE)),
+                    column(5,
+                      conditionalPanel(
+                        condition = "input.abel_outlier_analysis",
+                        numericInput("abel_outlier_fence", "Fence (\u00d7 IQR)", value = 2, min = 1.5, max = 3, step = 0.5)
+                      )
+                    )
                   )
                 )
               )

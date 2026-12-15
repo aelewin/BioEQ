@@ -302,6 +302,19 @@ plots_ui <- function(id) {
                     )
                   )
                 )
+              ),
+
+              # Outlier Box Plot Tab
+              tabPanel(tags$span(icon("box"), " Outlier Box Plot"),
+                value = "outlier_boxplot",
+                br(),
+                fluidRow(
+                  column(12,
+                    div(class = "plot-display-area",
+                      uiOutput(ns("outlier_boxplot_display"))
+                    )
+                  )
+                )
               )
               
           ) # close tabsetPanel

@@ -50,6 +50,26 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       }
     })
     
+    # Outlier box plots written by replicateBE (one per parameter with an outlier)
+    output$outlier_boxplot_display <- renderUI({
+      oa <- be_results()$outlier_analysis
+      if (is.null(oa)) {
+        return(div(class = "alert alert-info text-center",
+          "Outlier detection was not run for this analysis."))
+      }
+      tagList(lapply(names(oa$parameters), function(nm) {
+        r <- oa$parameters[[nm]]
+        body <- if (!is.null(r$png)) {
+          tags$img(src = paste0("data:image/png;base64,", jsonlite::base64_enc(r$png)),
+                   style = "max-width: 720px; width: 100%;", alt = paste("Outlier box plot,", nm))
+        } else {
+          p(class = "text-muted", if (!is.null(r$error)) paste("Not available:", r$error)
+            else "No outliers detected; replicateBE draws no box plot.")
+        }
+        div(style = "text-align: center; margin-bottom: 20px;", h4(nm), body)
+      }))
+    })
+
     # Check if plots can be generated
     output$plots_available <- reactive({
       !is.null(be_results()) && !is.null(nca_results()) && !is.null(uploaded_data())

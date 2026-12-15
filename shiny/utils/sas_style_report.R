@@ -1219,6 +1219,13 @@ generate_sas_style_html_report <- function(be_results,
   # ── Section 5: Final BE summary ───────────────────────────────────────────
   be_block <- .section_be_summary(be_results, sd, alpha)
 
+  oa <- be_results$outlier_analysis
+  outlier_block <- if (is.null(oa)) "" else paste0(
+    "<p class='sas-note'>replicateBE, studentized residuals of the Reference model, fence ",
+    format(oa$fence), " &times; IQR. CVwR without Outliers excludes the listed subjects; ",
+    "the BE analysis includes all data.</p>",
+    .df_to_html(outlier_summary_table(oa)))
+
   # ── Reproducible Analysis Summary ─────────────────────────────────────────
   code_block <- .section_reproducible_code(analysis_config, be_results, ran_nca)
 
@@ -1301,6 +1308,10 @@ generate_sas_style_html_report <- function(be_results,
     if (nzchar(be_block)) paste0(
       "<h2 class='sas-section'>5. Bioequivalence Conclusion &mdash; Normal-scale Results of Log-transformed Data</h2>",
       be_block) else "",
+
+    if (nzchar(outlier_block)) paste0(
+      "<h2 class='sas-section'>Outlier Detection Summary</h2>",
+      outlier_block) else "",
 
     if (nzchar(code_block)) paste0(
       "<h2 class='sas-section'>6. Reproducible Analysis Summary</h2>",
