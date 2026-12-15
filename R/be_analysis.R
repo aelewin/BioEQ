@@ -190,6 +190,148 @@ perform_rsabe_placeholder <- function(data, design = "auto", params = list()) {
 #' @param params Analysis parameters (including abel_method: "A" or "B")
 #' @return ABEL analysis results
 #' @export
+# ---------------------------------------------------------------------------
+# ABEL helpers shared by the replicateBE path and abel_bioeq_engine()
+# ---------------------------------------------------------------------------
+
+# Regulatory settings for the cap selector. "none" = EMA switching CV (30%)
+# and regulatory constant (0.760) without the 50% cap on CVwR. replicateBE only
+# knows EMA/HC/GCC, so for "none" it is run as EMA (the CI and CVwR do not
+# depend on the regulator) and the limits/decision are recomputed here.
+abel_regulator <- function(cap_input) {
+  cap_input <- cap_input %||% "50"
+  code <- switch(cap_input, "none" = "EMA", "50" = "EMA", "HC" = "HC", "fixed" = "GCC", "EMA")
+  reg <- if (identical(cap_input, "none")) {
+    PowerTOST::reg_const("USER", r_const = 0.760, CVswitch = 0.3, CVcap = Inf)
+  } else code
+  list(code = code, reg = reg, uncapped = identical(cap_input, "none"))
+}
+
+# ABEL decision as in replicateBE: CI limits and PE rounded to 2 decimals;
+# CI within the (expanded) limits and PE within 80.00-125.00%.
+abel_decision <- function(pe_pct, lo_pct, hi_pct, lim_ratio) {
+  ci_pass <- round(lo_pct, 2) >= 100 * lim_ratio[1] && round(hi_pct, 2) <= 100 * lim_ratio[2]
+  gmr_pass <- round(pe_pct, 2) >= 80 && round(pe_pct, 2) <= 125
+  list(ci_pass = ci_pass, gmr_pass = gmr_pass, be_pass = ci_pass && gmr_pass)
+}
+
+# Replace the limit columns and CI/BE verdicts of a replicateBE result row.
+.abel_set_limits <- function(row, lim) {
+  row <- row[, setdiff(names(row), c("L(%)", "U(%)", "BE.lo(%)", "BE.hi(%)")), drop = FALSE]
+  scaled <- !isTRUE(all.equal(lim, c(0.8, 1.25)))
+  row[[if (scaled) "L(%)" else "BE.lo(%)"]] <- 100 * lim[1]
+  row[[if (scaled) "U(%)" else "BE.hi(%)"]] <- 100 * lim[2]
+  dec <- abel_decision(row[1, "PE(%)"], row[1, "CL.lo(%)"], row[1, "CL.hi(%)"], lim)
+  row$CI <- if (dec$ci_pass) "pass" else "fail"
+  row$GMR <- if (dec$gmr_pass) "pass" else "fail"
+  row$BE <- if (dec$be_pass) "pass" else "fail"
+  row
+}
+
+# ---------------------------------------------------------------------------
+# ABEL computed by BioEQ (used when Group is in the model; replicateBE has no
+# group term). Same steps as replicateBE::method.A()/method.B():
+#   CI     : treatment contrast of the BE model from perform_simple_anova()
+#            (fixed = Method A; nlme / Satterthwaite / Kenward-Roger = Method B)
+#   CVwR   : Reference data only, Sequence + Subject(Sequence) + Period
+#            (with Group: Period(Group)); CVwT likewise on Test data
+#   Limits : PowerTOST::scABEL(CVwR, regulator)
+#   BE     : CI (rounded to 2 decimals) within the limits and PE within
+#            80.00-125.00%
+#   Outliers (optional): boxplot of studentized residuals of the Reference
+#            model, CVwR recalculated without those subjects (reported only,
+#            as in the replicateBE path)
+# Returns the replicateBE-style result row plus the pieces perform_abel() uses.
+# ---------------------------------------------------------------------------
+abel_bioeq_engine <- function(param_anova, alpha = 0.05, regulator = "EMA",
+                              ola = FALSE, fence = 2, design_type = NA_character_) {
+  if (is.null(param_anova) || !is.null(param_anova$error)) {
+    stop("ANOVA results for this parameter are not available: ", param_anova$error %||% "")
+  }
+  b <- param_anova$treatment_coef; se <- param_anova$treatment_se
+  df <- param_anova$residual_df
+  if (any(is.na(c(b, se, df))) || df <= 0) stop("Treatment contrast could not be estimated.")
+  q <- stats::qt(1 - alpha, df)
+  pe <- exp(b); lo <- exp(b - q * se); hi <- exp(b + q * se)
+
+  vd <- param_anova$variability_data
+  yc <- param_anova$parameter
+  rep_info <- compute_replicate_intra_subject_variability(
+    param_anova$model, is_log_scale = TRUE, data = vd, y_col = yc)
+  if (is.null(rep_info) || is.na(rep_info$s2_wR)) {
+    stop("CVwR could not be estimated (no subject has two Reference administrations).")
+  }
+  cvwr <- rep_info$cv_wR / 100
+  cvwt <- if (!is.na(rep_info$s2_wT)) rep_info$cv_wT / 100 else NA_real_
+  lim <- as.numeric(PowerTOST::scABEL(CV = cvwr, regulator = regulator))
+
+  # Outlier analysis on the Reference model (replicateBE semantics)
+  ol_subj <- character(0); cvwr_rec <- NA_real_; lim_rec <- c(NA_real_, NA_real_)
+  ref_lvl <- rep_info$ref_label
+  if (isTRUE(ola)) {
+    rd <- vd[as.character(vd$drug) == ref_lvl & is.finite(vd[[yc]]), , drop = FALSE]
+    rd <- rd[order(as.character(rd$subj), as.character(rd$prd)), , drop = FALSE]
+    rd$y <- rd[[yc]]; rd$subj <- factor(rd$subj); rd$prd <- factor(rd$prd)
+    has_grp <- "grp" %in% names(rd) && length(unique(rd$grp)) > 1
+    one_seq <- length(unique(rd$seq)) < 2
+    f <- paste("y ~", if (one_seq) "subj" else "seq + subj:seq", "+",
+               if (has_grp) "grp:prd" else "prd")
+    rownames(rd) <- NULL
+    m <- stats::lm(stats::as.formula(f), data = rd)
+    sr <- stats::rstudent(m); sr <- sr[!is.na(sr)]; sr <- sr[sr != 0]
+    sr <- sr[c(TRUE, FALSE)]
+    bp <- grDevices::boxplot.stats(sr, coef = fence)
+    out_rows <- names(sr)[sr %in% bp$out]
+    if (length(out_rows) > 0) {
+      ol_subj <- unique(as.character(rd[as.integer(out_rows), "subj"]))
+      rd2 <- vd[!(as.character(vd$subj) %in% ol_subj), , drop = FALSE]
+      rec <- compute_replicate_intra_subject_variability(NULL, TRUE, data = rd2, y_col = yc)
+      if (!is.null(rec) && !is.na(rec$cv_wR)) {
+        cvwr_rec <- rec$cv_wR / 100
+        lim_rec <- as.numeric(PowerTOST::scABEL(CV = cvwr_rec, regulator = "EMA"))
+      }
+    }
+  }
+
+  r2 <- function(x) round(100 * x, 2)
+  ci_pass  <- r2(lo) >= 100 * lim[1] && r2(hi) <= 100 * lim[2]
+  gmr_pass <- r2(pe) >= 80 && r2(pe) <= 125
+  be_pass  <- ci_pass && gmr_pass
+
+  subj_rep <- function(lvl) {
+    if (is.null(vd)) return(NA_integer_)
+    t <- table(as.character(vd$subj[as.character(vd$drug) == lvl & is.finite(vd[[yc]])]))
+    sum(t >= 2)
+  }
+  row <- data.frame(
+    Design = design_type, Method = if (identical(param_anova$anova_method, "fixed")) "A" else "B",
+    n = param_anova$n_subjects, nTT = subj_rep(rep_info$test_label), nRR = subj_rep(ref_lvl),
+    alpha = alpha, DF = df,
+    `CVwT(%)` = 100 * cvwt, `CVwR(%)` = 100 * cvwr,
+    swT = sqrt(rep_info$s2_wT), swR = sqrt(rep_info$s2_wR),
+    sw.ratio = sqrt(rep_info$s2_wT) / sqrt(rep_info$s2_wR),
+    `L(%)` = 100 * lim[1], `U(%)` = 100 * lim[2],
+    `CL.lo(%)` = 100 * lo, `CL.hi(%)` = 100 * hi, `PE(%)` = 100 * pe,
+    CI = if (ci_pass) "pass" else "fail", GMR = if (gmr_pass) "pass" else "fail",
+    BE = if (be_pass) "pass" else "fail",
+    check.names = FALSE, stringsAsFactors = FALSE)
+  if (isTRUE(all.equal(lim, c(0.8, 1.25)))) {
+    names(row)[names(row) == "L(%)"] <- "BE.lo(%)"; names(row)[names(row) == "U(%)"] <- "BE.hi(%)"
+  }
+  if (length(ol_subj) > 0) {
+    row$outlier <- paste(ol_subj, collapse = "|")
+    row$`CVwR.rec(%)` <- 100 * cvwr_rec
+    row$`L.rec(%)` <- 100 * lim_rec[1]; row$`U.rec(%)` <- 100 * lim_rec[2]
+    ci_rec <- !is.na(lim_rec[1]) && r2(lo) >= 100 * lim_rec[1] && r2(hi) <= 100 * lim_rec[2]
+    row$CI.rec <- if (ci_rec) "pass" else "fail"; row$GMR.rec <- row$GMR
+    row$BE.rec <- if (ci_rec && gmr_pass) "pass" else "fail"
+  }
+
+  list(row = row, pe = 100 * pe, lo = 100 * lo, hi = 100 * hi, df = df,
+       cv_wr = 100 * cvwr, cv_wt = 100 * cvwt, limits = 100 * lim,
+       be_pass = be_pass, rep_info = rep_info, outliers = ol_subj)
+}
+
 perform_abel <- function(data, design = "auto", params = list()) {
   
   # Derive replicateBE method from ANOVA model selection
@@ -262,6 +404,21 @@ perform_abel <- function(data, design = "auto", params = list()) {
   ci_list <- list()
   conclusion_list <- list()
   processed_params <- c()  # Track which base parameters we've already processed
+
+  # Group in the model -> BioEQ computes ABEL itself (replicateBE has no group
+  # term). params$abel_engine = "bioeq" forces it without Group (validation).
+  group_col <- intersect(c("Group", "group"), names(data))[1]
+  data_has_groups <- !is.na(group_col) &&
+    length(unique(stats::na.omit(data[[group_col]]))) > 1
+  use_group_model <- data_has_groups && isTRUE(params$group_options$include_group)
+  use_bioeq_engine <- use_group_model || identical(params$abel_engine, "bioeq")
+  if (use_bioeq_engine) {
+    method_label <- paste0(
+      if (use_method_a) "Method A (fixed effects)" else switch(as.character(df_method),
+        "1" = "Method B (Satterthwaite DF)", "3" = "Method B (Kenward-Roger DF)",
+        "Method B (nlme, SAS CONTAIN DF)"),
+      if (use_group_model) ", Group in model" else "")
+  }
   
   for (param in parameters) {
     
@@ -409,6 +566,7 @@ perform_abel <- function(data, design = "auto", params = list()) {
             scaled_upper_limit = fixed_upper,
             limits_used = list(lower = fixed_lower, upper = fixed_upper, type = "fixed"),
             method = "ABE (fixed 80-125% limits — parameter not selected for ABEL scaling)",
+            standard_error = treatment_se_abel,
             regulator = abel_regulator_code,
             degrees_freedom = df_val,
             cv_wt = NA,
@@ -458,6 +616,77 @@ perform_abel <- function(data, design = "auto", params = list()) {
     # ABEL-ELIGIBLE: Route through replicateBE for scaled limits
     # =====================================================================
     bioeq_log(sprintf("%s: eligible for ABEL scaling (user-selected)", base_param_name), "DEBUG")
+
+    if (use_bioeq_engine) {
+      tryCatch({
+        reg <- abel_regulator(params$abel_upper_cap)
+        abel_regulator_code <- reg$code
+        ln_param <- paste0("ln", base_param_name)
+        param_anova <- params$anova_results[[ln_param]] %||% params$anova_results[[base_param_name]]
+        # HC requires Method B (as in the replicateBE path)
+        anova_used <- if (use_method_a) "fixed" else switch(as.character(df_method),
+          "1" = "satterthwaite", "3" = "kenward-roger", "nlme")
+        if (abel_regulator_code == "HC" && anova_used == "fixed") {
+          anova_used <- "nlme"
+          method_label <- paste0("Method B (nlme, SAS CONTAIN DF; required for HC)",
+                                 if (use_group_model) ", Group in model" else "")
+        }
+        if (is.null(param_anova) || !identical(param_anova$anova_method, anova_used)) {
+          refit_data <- data
+          if (!ln_param %in% names(refit_data)) {
+            refit_data[[ln_param]] <- if (data_is_logged) as.numeric(refit_data[[param_to_use]])
+                                      else log(as.numeric(refit_data[[param_to_use]]))
+          }
+          param_anova <- perform_simple_anova(
+            refit_data, ln_param, anova_used, "(1|subject)",
+            include_group = use_group_model,
+            include_group_treatment_interaction = isTRUE(params$group_options$assess_interaction),
+            alpha = 2 * alpha,
+            include_group_treatment_in_model = isTRUE(params$group_options$interaction_in_model))[[ln_param]]
+        }
+        eng <- abel_bioeq_engine(param_anova, alpha = alpha, regulator = reg$reg,
+                                 ola = isTRUE(params$abel_outlier_analysis),
+                                 fence = params$abel_outlier_fence %||% 2,
+                                 design_type = design_info$design_type)
+        lim_lo <- eng$limits[1]; lim_hi <- eng$limits[2]
+        ci_list[[base_param_name]] <- list(
+          parameter = base_param_name,
+          point_estimate = eng$pe, ci_lower = eng$lo, ci_upper = eng$hi,
+          confidence_level = (1 - 2 * alpha) * 100,
+          uncapped = reg$uncapped,
+          geometric_mean_ratio = eng$pe / 100,
+          within_limits = eng$be_pass,
+          cv_wr = eng$cv_wr,
+          scaled_lower_limit = lim_lo, scaled_upper_limit = lim_hi,
+          limits_used = list(lower = lim_lo, upper = lim_hi,
+                             type = if (lim_lo < 80 || lim_hi > 125) "expanded" else "fixed"),
+          method = method_label, regulator = abel_regulator_code,
+          degrees_freedom = eng$df, cv_wt = eng$cv_wt,
+          n_subjects = param_anova$n_subjects,
+          standard_error = param_anova$treatment_se,
+          sw_test = eng$row$swT, sw_reference = eng$row$swR, sw_ratio = eng$row$sw.ratio
+        )
+        all_results[[base_param_name]] <- c(
+          param_anova[setdiff(names(param_anova), c("pe_estimate", "ci_lower", "ci_upper", "anova_method"))],
+          list(
+            pe_estimate = eng$pe, ci_lower = eng$lo, ci_upper = eng$hi,
+            cv_wr_percent = eng$cv_wr, cv_wt_percent = eng$cv_wt,
+            replicatebe_output = eng$row,
+            abel_engine = "BioEQ",
+            # Same naming as the replicateBE path (display keys off these)
+            anova_method = switch(anova_used, "fixed" = "lm", "nlme" = "nlme", "lmerTest"),
+            df_method = switch(anova_used, "fixed" = NA, "nlme" = 2, "satterthwaite" = 1, "kenward-roger" = 3),
+            df_method_label = switch(anova_used, "fixed" = NA, "nlme" = "nlme/SAS CONTAIN",
+                                     "satterthwaite" = "Satterthwaite", "kenward-roger" = "Kenward-Roger"),
+            data_was_logged = TRUE,
+            n_wR = eng$row$nRR, n_wT = eng$row$nTT
+          ))
+        conclusion_list[[base_param_name]] <- eng$be_pass
+      }, error = function(e) {
+        bioeq_log(sprintf("Error analyzing %s (ABEL, BioEQ engine): %s", param, e$message), "ERROR")
+      })
+      next
+    }
     
     tryCatch({
       # Prepare data for replicateBE (expects lowercase: subject, period, sequence, treatment, PK)
@@ -574,20 +803,14 @@ perform_abel <- function(data, design = "auto", params = list()) {
       #   "HC"    -> HC    (CVwR cap at 57.4% -> limits 66.67% – 150.0%)
       #   "fixed" -> GCC   (fixed widened limits 75.00% – 133.33%)
       abel_cap_input <- if (!is.null(params$abel_upper_cap)) params$abel_upper_cap else "50"
-      abel_regulator_code <- switch(abel_cap_input,
-        "none"  = "EMA",
-        "50"    = "EMA",
-        "HC"    = "HC",
-        "fixed" = "GCC",
-        "EMA"
-      )
+      reg <- abel_regulator(abel_cap_input)
+      abel_regulator_code <- reg$code
       
-      abel_adjust <- if (!is.null(params$abel_adjust_tie)) params$abel_adjust_tie else FALSE
       abel_ola <- if (!is.null(params$abel_outlier_analysis)) params$abel_outlier_analysis else FALSE
       abel_fence <- if (!is.null(params$abel_outlier_fence)) params$abel_outlier_fence else 2
       
-      bioeq_log(sprintf("ABEL settings: Cap=%s -> replicateBE regulator=%s (adjust=%s, ola=%s, fence=%.1f)",
-                        abel_cap_input, abel_regulator_code, abel_adjust, abel_ola, abel_fence), "DEBUG")
+      bioeq_log(sprintf("ABEL settings: Cap=%s -> replicateBE regulator=%s (ola=%s, fence=%.1f)",
+                        abel_cap_input, abel_regulator_code, abel_ola, abel_fence), "DEBUG")
 
       # replicateBE::method.A() does NOT support regulator="HC" — only method.B() does.
       # If user selected HC + Fixed Effects, auto-fall back to method.B(option=2) (nlme/SAS CONTAIN),
@@ -612,7 +835,6 @@ perform_abel <- function(data, design = "auto", params = list()) {
             alpha = alpha,
             regulator = abel_regulator_code,  # Regulator: EMA, HC, or GCC
             logtrans = !data_is_logged,  # Only log-transform if data is NOT already logged
-            adjust = abel_adjust,        # TIE adjustment
             ola = abel_ola,              # Outlier analysis
             fence = abel_fence           # Outlier detection fence
           )
@@ -622,7 +844,6 @@ perform_abel <- function(data, design = "auto", params = list()) {
         })
       } else {
         # Method B: Mixed effects model with specified DF approximation
-        # NOTE: method.B() does NOT support 'adjust' (TIE adjustment) — only method.A() does.
         # The 'option' parameter must be numeric: 1=Satterthwaite, 2=nlme/SAS, 3=Kenward-Roger
         bioeq_log(sprintf("Method B option=%d (%s)", df_method,
                           switch(as.character(df_method), "1"="Satterthwaite", "2"="nlme/SAS CONTAIN", "3"="Kenward-Roger")), "DEBUG")
@@ -645,7 +866,14 @@ perform_abel <- function(data, design = "auto", params = list()) {
           stop(e)
         })
       }
-      
+      # EMA without cap: replicateBE ran as EMA; limits and decision from the
+      # uncapped settings (same rounding rules as replicateBE).
+      if (reg$uncapped) {
+        abel_result <- .abel_set_limits(
+          abel_result, as.numeric(PowerTOST::scABEL(CV = abel_result[1, "CVwR(%)"] / 100,
+                                                    regulator = reg$reg)))
+      }
+
       # Clean up temp file
       unlink(paste0(temp_file, ".csv"))
       
@@ -754,7 +982,8 @@ perform_abel <- function(data, design = "auto", params = list()) {
         point_estimate = pe,  # Already as percentage from replicateBE
         ci_lower = ci_lower,  # Already as percentage
         ci_upper = ci_upper,  # Already as percentage
-        confidence_level = (1 - alpha) * 100,
+        confidence_level = (1 - 2 * alpha) * 100,
+        uncapped = reg$uncapped,
         geometric_mean_ratio = gmr,  # As ratio
         within_limits = be_pass,
         # ABEL-specific fields
@@ -773,6 +1002,7 @@ perform_abel <- function(data, design = "auto", params = list()) {
         regulator = abel_regulator_code,
         # ANOVA-related fields from replicateBE
         degrees_freedom = anova_df,
+        standard_error = (log(ci_hi) - log(gmr)) / qt(1 - alpha, anova_df),
         cv_wt = cv_wt,  # CV for test
         n_subjects = n_total,
         sw_test = sw_t,
@@ -784,6 +1014,10 @@ perform_abel <- function(data, design = "auto", params = list()) {
       # Create structure similar to standard ANOVA output for results display
       # Store under BASE parameter name to avoid duplicates
       all_results[[base_param_name]] <- list(
+        # Supportive Group x Treatment test from the ABE ANOVA (independent of ABEL)
+        group_treatment_interaction =
+          (params$anova_results[[paste0("ln", base_param_name)]] %||%
+             params$anova_results[[base_param_name]])$group_treatment_interaction,
         model = if (!is.null(real_anova)) real_anova$model else NULL,
         anova = if (!is.null(real_anova)) real_anova$anova_table else NULL,
         # SAS-style comprehensive Type III SS table / Subject(Seq) error-term test /
@@ -860,7 +1094,8 @@ perform_abel <- function(data, design = "auto", params = list()) {
       anova_results = all_results,  # Nested structure for display compatibility
       design = design_info$design_type,
       parameters = names(all_results),
-      note = sprintf("ANOVA performed by replicateBE %s", method_label)
+      note = if (use_bioeq_engine) sprintf("ABEL computed by BioEQ, %s", method_label)
+           else sprintf("ANOVA performed by replicateBE %s", method_label)
     ),
     design_type = design_info$design_type,
     n_subjects = length(unique(data$Subject)),

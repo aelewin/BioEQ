@@ -431,7 +431,7 @@ tagList(
                     label = NULL,
                     choices = list(
                       "EMA: cap at CVwR = 50% (limits 69.84% – 143.19%)" = "50",
-                      "EMA: no cap" = "none",
+                      "EMA: no cap on CVwR (k = 0.760; limits widen with CVwR)" = "none",
                       "Health Canada: cap at CVwR = 57.4% (limits 66.67% – 150.00%)" = "HC",
                       "Fixed widened limits (75.00% – 133.33%)" = "fixed"
                     ),
@@ -528,7 +528,7 @@ tagList(
                   selected = "fixed"
                 ),
                 div(style = "font-size: 11px; color: #666; margin-top: 5px;",
-                  icon("info-circle"), " ABEL analysis is performed by the replicateBE package. ",
+                  icon("info-circle"), " ABEL analysis is performed by the replicateBE package (by BioEQ with the same models plus Group terms when Group is in the model). ",
                   tags$b("Method A"), " uses a linear fixed-effects model (ANOVA). ",
                   tags$b("Method B"), " uses a linear mixed-effects model with subjects as random effect. ",
                   "The random effects structure is fixed at (1|subject) as required by the EMA guideline."
@@ -575,15 +575,16 @@ tagList(
 
               # ===============================================================
               # GROUP EFFECTS — one consolidated panel for all four ANOVA model
-              # types and parallel, 2x2x2 and replicate designs (ABE only;
-              # ABEL/RSABE handle their own models).
+              # types and parallel, 2x2x2 and replicate designs (ABE), and ABEL
+              # (replicate; computed by BioEQ when Group is in the model).
+              # RSABE not yet supported.
               # Group is always a FIXED effect ("Model II" per the "Group Effect"
               # article at bebac.at / ICH M13A's final guideline — the article
               # explicitly argues against treating group as random). There is
               # deliberately no "as random effect" option.
               # ===============================================================
               conditionalPanel(
-                condition = "output.groups_detected && input.be_analysis_type == 'ABE'",
+                condition = "output.groups_detected && (input.be_analysis_type == 'ABE' || input.be_analysis_type == 'ABEL')",
                 div(class = "group-effects-compact",
                   tags$style(HTML("
                     .group-effects-compact { margin-top: 8px; padding: 6px 10px; background-color: #d1ecf1;
@@ -602,7 +603,17 @@ tagList(
                         "Interaction test: does not change the BE result."))
                     ),
                     conditionalPanel(
-                      condition = "output.detected_design_type != 'parallel'",
+                      condition = "input.be_analysis_type == 'ABEL'",
+                      help_icon("group_terms_abel", paste(
+                        "Group unticked: replicateBE.",
+                        "Group ticked: CI from Group, Sequence, Sequence x Group, Subject(Sequence x Group), Period(Group), Treatment (Method A fixed; Method B Subject random).",
+                        "CVwR: Reference data only, Sequence, Subject(Sequence), Period(Group).",
+                        "Limits and BE decision as for the selected regulator.",
+                        "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs at least two sequences.",
+                        "Interaction test: does not change the BE result."))
+                    ),
+                    conditionalPanel(
+                      condition = "output.detected_design_type != 'parallel' && input.be_analysis_type != 'ABEL'",
                       help_icon("group_terms_crossover", paste(
                         "Model: Group, Sequence, Sequence x Group, Subject(Sequence x Group), Period(Group), Treatment.",
                         "Group x Treatment in the BE model: treatment effect averaged with equal weight across groups; every group needs at least two sequences.",
@@ -774,19 +785,6 @@ tagList(
                   )
                 ),
                 hr(style = "margin: 15px 0;"),
-                
-                # TIE adjustment
-                checkboxInput(
-                  "abel_adjust_tie",
-                  "Adjust alpha to control Type I Error inflation",
-                  value = FALSE
-                ),
-                conditionalPanel(
-                  condition = "input.abel_adjust_tie",
-                  div(style = "margin-left: 20px; margin-top: 8px; padding: 10px; background-color: #fff; border-radius: 4px;",
-                    helpText("Iteratively adjusts alpha to control TIE inflation at the nominal level (Labes & Schütz 2016).")
-                  )
-                ),
                 
                 # Outlier analysis
                 checkboxInput(

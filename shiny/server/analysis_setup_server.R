@@ -1357,7 +1357,6 @@ observeEvent(input$run_analysis, {
           # ABEL-specific parameters
           abel_eligible_params = analysis_config$abel_eligible_params %||% c("Cmax"),
           abel_upper_cap = if (!is.null(input$abel_upper_cap)) input$abel_upper_cap else "50",
-          abel_adjust_tie = if (!is.null(input$abel_adjust_tie)) input$abel_adjust_tie else FALSE,
           abel_outlier_analysis = if (!is.null(input$abel_outlier_analysis)) input$abel_outlier_analysis else FALSE,
           abel_outlier_fence = if (!is.null(input$abel_outlier_fence)) input$abel_outlier_fence else 2,
           # RSABE-specific parameters

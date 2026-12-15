@@ -699,7 +699,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
     div(class = "card-header bg-primary text-white",
       h5(class = "card-title mb-0", 
         icon("flask"), 
-        "ANOVA output from replicateBE"
+        if (identical(param_result$abel_engine, "BioEQ")) "ABEL output (BioEQ, Group in model)" else "ANOVA output from replicateBE"
       )
     ),
     div(class = "card-body",
@@ -754,8 +754,12 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
   # drug, random=~1|subj for Method B). Same structure ABE and RSABE show.
   model_summary_card <- render_model_summary_card(param_result, param_name)
   type3_card     <- render_type3_anova_card(param_result)      # Fixed (Method A) only
-  type3_mixed_card <- render_type3_marginal_card(param_result) # Mixed (Method B) only
+  # Mixed (Method B) only; the BioEQ engine's Method A result carries an lm
+  # drop1() table in type3_ss, which is not this table.
+  type3_mixed_card <- if (is_method_a) NULL else render_type3_marginal_card(param_result)
   seq_subj_card <- render_seq_subj_test_card(param_result)
+  # Supportive Group x Treatment test (BioEQ engine, when requested)
+  group_treatment_card <- render_group_treatment_interaction_card(param_result)
   lsmeans_cards <- render_lsmeans_cards(param_result, param_name)
   param_est_card <- render_parameter_estimates_card(
     param_result,
@@ -769,6 +773,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
     type3_card,
     type3_mixed_card,
     seq_subj_card,
+    group_treatment_card,
     lsmeans_cards,
     param_est_card
   ))
@@ -2243,7 +2248,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
                 swR <- suppressWarnings(as.numeric(ci_p$sw_reference))
                 if (!is.na(swR)) s2R <- swR^2
               }
-              src <- "ABEL (replicateBE)"
+              src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
             }
             # Priority 2: replicateBE output on the anova_data entry
             else if (!is.null(pr) && !is.null(pr$replicatebe_output)) {
@@ -2251,7 +2256,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
               swR <- suppressWarnings(as.numeric(rb$swR))
               cvR <- suppressWarnings(as.numeric(rb$`CVwR(%)`))
               if (!is.na(swR)) s2R <- swR^2
-              src <- "ABEL (replicateBE)"
+              src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
             }
             # Priority 3: RSABE — Reference-only ANOVA
             else if (!is.null(pr) && !is.null(pr$s2_wR)) {

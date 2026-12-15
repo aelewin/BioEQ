@@ -337,7 +337,8 @@
 
   try_engine <- function(eng) {
     if (is.null(eng)) return(NULL)
-    for (key in c(param, base)) {
+    # Log-scale result first: the BE CI is computed on ln(PK)
+    for (key in unique(c(paste0("ln", base), param, base))) {
       cand <- eng[[key]]
       if (!is.null(cand) && is.null(cand$error)) return(cand)
     }
@@ -689,7 +690,7 @@
       if (!is.na(sR)) s2R <- sR^2
       if (!is.na(sT)) s2T <- sT^2
       n_wR <- pr$n_wR %||% NA; n_wT <- pr$n_wT %||% NA
-      src <- "ABEL (replicateBE)"
+      src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
     } else if (!is.null(pr$s2_wR)) {
       # RSABE's own Reference-only ANOVA (compute_reference_anova_variance()).
       # Test-arm variance (s2_wT) IS populated here for a full replicate design
@@ -1089,8 +1090,8 @@
 
     # Power calc via PowerTOST (post-hoc, given observed CV and ratio)
     power_pct <- NA_real_
-    if (is_abe) {
-      # ABE: power uses the residual CV of the BE model (within-subject for
+    if (is_abe || is.na(cv_wr)) {
+      # ABE (and ABEL parameters not selected for scaling): power uses the residual CV of the BE model (within-subject for
       # crossover/replicate, total for parallel) and the design's periods and
       # sequences. CV column: CVwR (replicate), within-subject CV (2x2x2) or
       # total CV (parallel).
@@ -1115,20 +1116,8 @@
           n = as.integer(n_val), design = pt_design, robust = TRUE),
           error = function(e) NA_real_)
       }
-    } else if (has_powertost && !is.na(cv_wr) && !is.na(pe) && !is.na(n_val)) {
-      pt_design <- if (grepl("2x2x4", design_code)) "2x2x4"
-                   else if (grepl("2x2x3", design_code)) "2x2x3"
-                   else if (grepl("parallel", design_code, ignore.case = TRUE)) "parallel"
-                   else "2x2x2"
-      power_pct <- tryCatch({
-        100 * PowerTOST::power.TOST(
-          alpha = alpha, theta1 = be_lo / 100, theta2 = be_hi / 100,
-          theta0 = pe / 100, CV = cv_wr / 100,
-          n = as.integer(n_val), design = pt_design,
-          robust = TRUE
-        )
-      }, error = function(e) NA_real_)
     }
+    # Scaled parameters (ABEL/RSABE): no power column value.
 
     rows[[length(rows) + 1]] <- data.frame(
       PK_Parameter   = disp,
@@ -1157,6 +1146,7 @@
                      "Ratio (%)", "90% CI Lower", "90% CI Upper",
                      "Power (%)", cv_header,
                      "Lower Limit", "Upper Limit", "Bioequivalence")
+  if (all(tab[["Power (%)"]] == "\u2014")) tab[["Power (%)"]] <- NULL
   .df_to_html(tab)
 }
 
