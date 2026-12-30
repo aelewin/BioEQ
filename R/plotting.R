@@ -1131,7 +1131,7 @@ plot_pk_boxplots_static <- function(data, parameters = c("AUC0t", "Cmax"),
 #' @param parameter PK parameter to plot (e.g., "AUC0t", "Cmax")
 #' @param subject_order Vector of subject IDs in desired order
 #' @export
-create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
+create_simple_tr_plot <- function(data, parameter, subject_order = NULL, be_limits = c(80, 125)) {
   
   # Find the actual parameter name (handle ln prefix)
   param_name <- parameter
@@ -1184,44 +1184,33 @@ create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
     bioeq_log("Used original scale data", "DEBUG")
   }
   
-  # Apply subject ordering (preserve numerical ordering) - INCLUDE ALL SUBJECTS
-  tr_data <- tr_data %>%
-    mutate(subject_numeric = as.numeric(as.character(subject)))
-  
-  if (!is.null(subject_order)) {
-    # Convert subject_order to numeric for proper ordering
-    subject_order_numeric <- as.numeric(as.character(subject_order))
-    
-    # Order subjects: first those in subject_order, then remaining subjects numerically
-    subjects_in_order <- tr_data$subject_numeric[tr_data$subject_numeric %in% subject_order_numeric]
-    subjects_not_in_order <- sort(tr_data$subject_numeric[!tr_data$subject_numeric %in% subject_order_numeric])
-    
-    # Create final order
-    final_order <- c(
-      subject_order_numeric[subject_order_numeric %in% tr_data$subject_numeric],
-      subjects_not_in_order
-    )
-    
-    # Apply the ordering
-    tr_data <- tr_data %>%
-      arrange(match(subject_numeric, final_order))
-    
-    bioeq_log(sprintf("Final subject order: %s", paste(final_order, collapse = ", ")), "DEBUG")
-  } else {
-    # Default: order ALL subjects numerically
-    tr_data <- tr_data %>%
-      arrange(subject_numeric)
+  if (nrow(tr_data) == 0) {
+    stop("No subjects with both Test and Reference values for ", parameter)
   }
 
+  # Subject IDs as text (numeric or alphanumeric, e.g. "T01"); natural order
+  # = numeric part first, then the full ID
+  tr_data <- tr_data %>%
+    mutate(subject_numeric = as.character(subject))
+  natural_order <- function(ids) {
+    num <- suppressWarnings(as.numeric(gsub("[^0-9.]", "", ids)))
+    ids[order(num, ids, na.last = TRUE)]
+  }
+
+  ids <- tr_data$subject_numeric
+  final_order <- if (!is.null(subject_order)) {
+    so <- as.character(subject_order)
+    c(so[so %in% ids], natural_order(ids[!ids %in% so]))
+  } else {
+    natural_order(ids)
+  }
+  tr_data <- tr_data[match(final_order, tr_data$subject_numeric), , drop = FALSE]
+
   # Add plotting position
-  tr_data$plot_position <- 1:nrow(tr_data)
+  tr_data$plot_position <- seq_len(nrow(tr_data))
 
   bioeq_log(sprintf("Final plot data: %d subjects (order: %s)",
                     nrow(tr_data), paste(tr_data$subject_numeric, collapse = ", ")), "DEBUG")
-  
-  if (nrow(tr_data) == 0) {
-    stop("No data available for plotting after filtering")
-  }
   
   # Add hover text with proper formatting
   tr_data$hover_text <- paste0("Subject: ", tr_data$subject_numeric, 
@@ -1232,8 +1221,8 @@ create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
     geom_line(aes(group = 1), color = "blue", alpha = 0.6, linewidth = 0.5) +  # Thin line
     geom_point(size = 3, color = "blue") +
     geom_hline(yintercept = 100, linetype = "solid", color = "black", alpha = 0.5) +
-    geom_hline(yintercept = 80, linetype = "dashed", color = "red", alpha = 0.7) +
-    geom_hline(yintercept = 125, linetype = "dashed", color = "red", alpha = 0.7) +
+    geom_hline(yintercept = be_limits[1], linetype = "dashed", color = "red", alpha = 0.7) +
+    geom_hline(yintercept = be_limits[2], linetype = "dashed", color = "red", alpha = 0.7) +
     scale_x_continuous(
       name = "Subject",
       breaks = tr_data$plot_position,

@@ -240,7 +240,7 @@ print_be_analysis_summary <- function(result, elapsed_sec = NULL, config = NULL,
     # run mixing fixed + expanded/scaled rows needs the reader to know which
     # is which, so the annotation earns its keep exactly when it's not "fixed".
     if (!is.na(lim_type) && lim_type != "fixed") {
-      lim_str <- paste0(lim_str, " (", lim_type, ")")
+      lim_str <- paste0(lim_str, " (", if (lim_type == "nti") "NTI" else lim_type, ")")
     }
 
     if (is.null(first_cv)) {

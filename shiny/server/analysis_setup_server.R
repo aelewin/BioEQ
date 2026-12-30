@@ -537,6 +537,36 @@ output$debug_info <- renderUI({
   )
 })
 
+# ABE acceptance limits: narrow therapeutic index preset or per-parameter limits
+abe_nti_on <- reactive({
+  identical(input$be_analysis_type %||% "ABE", "ABE") && isTRUE(input$nti_enabled)
+})
+
+abe_limits_per_param <- reactive({
+  nti_lim <- list(lower = 90, upper = 111.11, type = "nti")
+  if (abe_nti_on()) {
+    list(
+      Cmax = if (isTRUE(input$nti_cmax)) nti_lim else list(lower = 80, upper = 125, type = "fixed"),
+      AUC  = nti_lim
+    )
+  } else {
+    list(
+      Cmax = list(lower = input$be_lower_cmax %||% 80, upper = input$be_upper_cmax %||% 125, type = "fixed"),
+      AUC  = list(lower = input$be_lower_auc  %||% 80, upper = input$be_upper_auc  %||% 125, type = "fixed")
+    )
+  }
+})
+
+output$abe_limits_text <- renderText({
+  lp <- abe_limits_per_param()
+  fmt <- function(l) sprintf("%.2f%% \u2013 %.2f%%", as.numeric(l$lower), as.numeric(l$upper))
+  if (identical(fmt(lp$Cmax), fmt(lp$AUC))) {
+    paste0(fmt(lp$AUC), " (all parameters)")
+  } else {
+    sprintf("AUC %s \u00b7 Cmax %s", fmt(lp$AUC), fmt(lp$Cmax))
+  }
+})
+
 # Analysis execution
 observeEvent(input$run_analysis, {
   req(values$uploaded_data)
@@ -591,11 +621,11 @@ observeEvent(input$run_analysis, {
     be_limits = list(lower = 80, upper = 125),
     be_lower = 80,
     be_upper = 125,
-    # Per-parameter BE limits (for ABE advanced options)
-    be_limits_per_param = list(
-      Cmax = list(lower = input$be_lower_cmax %||% 80, upper = input$be_upper_cmax %||% 125),
-      AUC  = list(lower = input$be_lower_auc  %||% 80, upper = input$be_upper_auc  %||% 125)
-    ),
+    # Narrow therapeutic index (ABE only): AUC 90.00-111.11%, Cmax optional
+    nti = abe_nti_on(),
+    nti_cmax = abe_nti_on() && isTRUE(input$nti_cmax),
+    # Per-parameter BE limits (ABE advanced options, or the NTI preset)
+    be_limits_per_param = abe_limits_per_param(),
     # RSABE method selection
     rsabe_method = input$rsabe_method %||% "fda_linearized",
     # ABEL: which PK parameters are evaluated for expanded limits (rest stay at 80–125%)

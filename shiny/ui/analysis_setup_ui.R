@@ -365,14 +365,25 @@ tagList(
             # BE type configuration — right column
             column(6,
 
-              # ABE acceptance limits (fixed)
+              # ABE acceptance limits (fixed; narrow therapeutic index option)
               conditionalPanel(
                 condition = "input.be_analysis_type == 'ABE'",
                 div(style = "padding: 10px; background-color: #e8f5e9; border-left: 3px solid #28a745; border-radius: 4px; margin-top: 10px;",
                   tags$small(style = "color: #2e7d32;",
                     icon("check-circle"), " ",
                     tags$strong("Acceptance Limits: "),
-                    "80.00% \u2013 125.00% (regulatory standard for all parameters)"
+                    textOutput("abe_limits_text", inline = TRUE)
+                  )
+                ),
+                div(style = "margin-top: 8px;",
+                  checkboxInput("nti_enabled",
+                                "Narrow therapeutic index (90.00% \u2013 111.11%)",
+                                value = FALSE),
+                  conditionalPanel(
+                    condition = "input.nti_enabled",
+                    div(style = "margin-left: 20px; margin-top: -6px;",
+                      checkboxInput("nti_cmax", "Also apply to Cmax", value = FALSE)
+                    )
                   )
                 )
               ),
@@ -717,6 +728,8 @@ tagList(
                     )
                   )
                 ),
+                conditionalPanel(
+                  condition = "!input.nti_enabled",
                 hr(style = "margin: 15px 0;"),
                 h6("Per-Parameter BE Limits", style = "font-weight: bold; color: #2c3e50;"),
                 p(style = "font-size: 0.85em; color: #666; margin-bottom: 12px;",
@@ -726,8 +739,8 @@ tagList(
                     div(style = "padding: 10px; background: #fff; border-radius: 4px; border: 1px solid #dee2e6;",
                       h6(tags$strong("Cmax Limits (%)"), style = "margin-top: 0;"),
                       fluidRow(
-                        column(6, numericInput("be_lower_cmax", "Lower", value = 80, min = 70, max = 90, step = 1)),
-                        column(6, numericInput("be_upper_cmax", "Upper", value = 125, min = 110, max = 140, step = 1))
+                        column(6, numericInput("be_lower_cmax", "Lower", value = 80, min = 70, max = 90, step = 0.01)),
+                        column(6, numericInput("be_upper_cmax", "Upper", value = 125, min = 110, max = 140, step = 0.01))
                       )
                     )
                   ),
@@ -735,11 +748,12 @@ tagList(
                     div(style = "padding: 10px; background: #fff; border-radius: 4px; border: 1px solid #dee2e6;",
                       h6(tags$strong("AUC Limits (%)"), style = "margin-top: 0;"),
                       fluidRow(
-                        column(6, numericInput("be_lower_auc", "Lower", value = 80, min = 70, max = 90, step = 1)),
-                        column(6, numericInput("be_upper_auc", "Upper", value = 125, min = 110, max = 140, step = 1))
+                        column(6, numericInput("be_lower_auc", "Lower", value = 80, min = 70, max = 90, step = 0.01)),
+                        column(6, numericInput("be_upper_auc", "Upper", value = 125, min = 110, max = 140, step = 0.01))
                       )
                     )
                   )
+                )
                 ),
                 conditionalPanel(
                   condition = "output.is_non_replicate_design == false && !input.include_group",

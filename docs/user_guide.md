@@ -230,11 +230,14 @@ pAUC, missing-data handling (middle vs. terminal points), carryover detection (I
 Scope: the three analysis types — ABE, ABEL (Average BE with Expanding Limits), RSABE
 (Reference-Scaled ABE) — and what distinguishes them; for ABEL, the eligible-parameters checkbox
 and CVwR cap; for RSABE, the method choice; parallel-design handling.
+For ABE, the Narrow therapeutic index option: AUC limits 90.00–111.11% (EMA CPMP/EWP/QWP/1401/98
+Rev. 1 §4.1.9), Cmax optionally also 90.00–111.11% ("Also apply to Cmax"), otherwise 80.00–125.00%.
+Fixed-limit decisions compare the CI bounds rounded to two decimals (§4.1.8).
 
 ### 5.3 Step 3: ANOVA Configuration
 Scope: Fixed Effects vs. Mixed Effects model choice, random-effects/group-effects structure,
-primary vs. secondary PK parameter selection, alpha level, and the NTID (narrow therapeutic
-index) toggle — none of which the old guide covered at all.
+primary vs. secondary PK parameter selection, alpha level, and per-parameter limits (hidden
+when the Narrow therapeutic index option is on) — none of which the old guide covered at all.
 
 ---
 

@@ -265,8 +265,8 @@ plots_ui <- function(id) {
                 )
               ),
               
-              # Cummulative T/R Ratio Tab
-              tabPanel(tags$span(icon("chart-line"), " Cummulative T/R Ratio"),
+              # Cumulative T/R Ratio Tab
+              tabPanel(tags$span(icon("chart-line"), " Cumulative T/R Ratio"),
                 value = "cumulative_pk",
                 br(),
                 fluidRow(

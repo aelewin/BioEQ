@@ -2139,7 +2139,17 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
             br(),
             tags$small(
               "Design: ", be_res$design %||% "2x2x2 crossover", " | ",
-              "BE Limits: ", sprintf("%.0f–%.0f%%", be_lower, be_upper)
+              "BE Limits: ", {
+                lp <- analysis_cfg$be_limits_per_param
+                f2 <- function(l) sprintf("%.2f–%.2f%%", as.numeric(l$lower %||% be_lower),
+                                          as.numeric(l$upper %||% be_upper))
+                if (is.null(lp) || identical(f2(lp$AUC), f2(lp$Cmax))) {
+                  if (is.null(lp)) sprintf("%.2f–%.2f%%", be_lower, be_upper) else f2(lp$AUC)
+                } else {
+                  sprintf("AUC %s, Cmax %s", f2(lp$AUC), f2(lp$Cmax))
+                }
+              },
+              if (isTRUE(analysis_cfg$nti)) " (narrow therapeutic index)"
             )
           )
         }
@@ -2255,6 +2265,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
             limit_type <- " (expanded ABEL)"
           } else if (!is.null(ci$limits_used$type) && ci$limits_used$type == "scaled") {
             limit_type <- " (scaled RSABE)"
+          } else if (!is.null(ci$limits_used$type) && ci$limits_used$type == "nti") {
+            limit_type <- " (NTI)"
           } else {
             limit_type <- " (fixed)"
           }

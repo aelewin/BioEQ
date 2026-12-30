@@ -27,6 +27,7 @@ Configure the full analysis pipeline: study design, NCA calculation method, ANOV
 - **AUC methods**: Linear trapezoidal, log trapezoidal, mixed linear/log trapezoidal
 - **ANOVA models**: Fixed effects (`lm`), mixed effects (`nlme`)
 - **BE analysis types**: Average BE (ABE), Reference-Scaled ABE (RSABE), Average BE with Expanding Limits (ABEL)
+- **Narrow therapeutic index (ABE)**: EMA tightened limits, AUC 90.00–111.11% (Cmax optional)
 - **Carryover assessment**: ICH M13A-compliant detection (crossover designs)
 - **Missing data**: BLQ → 0 imputation, middle-point interpolation, terminal LOCF
 

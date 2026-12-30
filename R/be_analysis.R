@@ -1333,13 +1333,13 @@ be_parallel <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
             ci$limits_used <- list(
               lower = be_limits_per_param$Cmax$lower %||% 80,
               upper = be_limits_per_param$Cmax$upper %||% 125,
-              type = "fixed"
+              type = be_limit_type(be_limits_per_param$Cmax)
             )
           } else if (grepl("AUC|AUMC", param_upper_name) && !is.null(be_limits_per_param$AUC)) {
             ci$limits_used <- list(
               lower = be_limits_per_param$AUC$lower %||% 80,
               upper = be_limits_per_param$AUC$upper %||% 125,
-              type = "fixed"
+              type = be_limit_type(be_limits_per_param$AUC)
             )
           }
         }
@@ -1506,6 +1506,22 @@ be_replicate <- function(data, alpha = 0.05, be_limits = c(0.8, 1.25),
 #' @param alpha Significance level (default 0.05) 
 #' @param be_limits Bioequivalence limits (default c(0.8, 1.25))
 #' @return BE analysis results extracted from ANOVA
+#' CI containment for fixed BE limits
+#'
+#' CI bounds are rounded to two decimals before comparison with the limits
+#' (lower >= limit, upper <= limit when rounded; EMA CPMP/EWP/QWP/1401/98
+#' Rev. 1 section 4.1.8). All values in percent.
+#' @return TRUE / FALSE, NA if any input is missing
+be_within_limits <- function(ci_lower, ci_upper, lower, upper) {
+  if (any(is.na(c(ci_lower, ci_upper, lower, upper)))) return(NA)
+  round(ci_lower, 2) >= lower && round(ci_upper, 2) <= upper
+}
+
+#' Limit type of a per-parameter limit entry ("fixed" when not given)
+be_limit_type <- function(cat_limits) {
+  if (is.null(cat_limits) || is.null(cat_limits$type)) "fixed" else cat_limits$type
+}
+
 extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8, 1.25), be_limits_per_param = NULL) {
   
   # Helper: resolve BE limits for a specific parameter
@@ -1534,6 +1550,15 @@ extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8
     return(c(lower, upper))
   }
   
+  # Limit type ("fixed" / "nti") of the per-parameter entry used
+  param_limit_type <- function(param_name, per_param) {
+    if (is.null(per_param)) return("fixed")
+    param_upper <- toupper(param_name)
+    if (grepl("CMAX", param_upper)) be_limit_type(per_param$Cmax)
+    else if (grepl("AUC|AUMC", param_upper)) be_limit_type(per_param$AUC)
+    else "fixed"
+  }
+
   # Filter to only log-transformed parameters for BE analysis
   log_params <- names(anova_results)[grepl("^ln", names(anova_results))]
   
@@ -1734,14 +1759,11 @@ extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8
     } else {
       # Evaluate bioequivalence with robust error handling
       tryCatch({
-        condition1 <- ci_lower >= lower_limit
-        condition2 <- ci_upper <= upper_limit
+        within_limits <- be_within_limits(ci_lower, ci_upper, lower_limit, upper_limit)
 
-        if (is.na(condition1) || is.na(condition2)) {
+        if (is.na(within_limits)) {
           bioeq_log(sprintf("NA conditions in BE evaluation for %s", param), "WARNING")
           within_limits <- FALSE
-        } else {
-          within_limits <- condition1 && condition2
         }
       }, error = function(e) {
         bioeq_log(sprintf("Error in BE evaluation for %s: %s", param, e$message), "ERROR")
@@ -1763,7 +1785,8 @@ extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8
       degrees_freedom = df,
       within_limits = within_limits,
       # Per-parameter limits used for this evaluation
-      limits_used = list(lower = lower_limit, upper = upper_limit, type = "fixed"),
+      limits_used = list(lower = lower_limit, upper = upper_limit,
+                         type = param_limit_type(param, be_limits_per_param)),
       # Additional BE-specific information
       geometric_mean_ratio = exp(treatment_diff),  # Raw GMR (not as percentage)
       mse = mse,                            # MSE from ANOVA
@@ -2683,8 +2706,15 @@ evaluate_bioequivalence <- function(confidence_intervals, be_limits) {
     }
 
     tryCatch({
-      condition1 <- ci_lower >= param_lower
-      condition2 <- ci_upper <= param_upper
+      lim_type <- if (is.null(ci$limits_used)) "fixed" else be_limit_type(ci$limits_used)
+      if (lim_type %in% c("fixed", "nti")) {
+        # Fixed limits: two-decimal rounding of the CI bounds (EMA 4.1.8)
+        condition1 <- round(ci_lower, 2) >= param_lower
+        condition2 <- round(ci_upper, 2) <= param_upper
+      } else {
+        condition1 <- ci_lower >= param_lower
+        condition2 <- ci_upper <= param_upper
+      }
 
       if (is.na(condition1) || is.na(condition2)) {
         bioeq_log(sprintf("NA conditions in BE evaluation for %s", param), "DEBUG")

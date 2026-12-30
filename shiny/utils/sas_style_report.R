@@ -820,8 +820,18 @@
   alpha_cfg <- ac$alpha_level %||% 0.05
   add("Alpha / Confidence Level",
       sprintf("%.3f (%.0f%% CI)", alpha_cfg, (1 - 2 * alpha_cfg) * 100))
-  add("Acceptance Limits (default)",
-      sprintf("%.2f%% – %.2f%%", ac$be_lower %||% 80, ac$be_upper %||% 125))
+  lp <- ac$be_limits_per_param
+  if (identical(analysis_type, "ABE") && !is.null(lp)) {
+    fmt_lim <- function(l) sprintf("%.2f%% – %.2f%%", as.numeric(l$lower %||% 80),
+                                   as.numeric(l$upper %||% 125))
+    add("Acceptance Limits", sprintf("AUC %s; Cmax %s", fmt_lim(lp$AUC), fmt_lim(lp$Cmax)))
+    if (isTRUE(ac$nti))
+      add("Narrow Therapeutic Index",
+          if (isTRUE(ac$nti_cmax)) "AUC and Cmax 90.00% – 111.11%" else "AUC 90.00% – 111.11%")
+  } else {
+    add("Acceptance Limits (default)",
+        sprintf("%.2f%% – %.2f%%", ac$be_lower %||% 80, ac$be_upper %||% 125))
+  }
 
   if (length(rows) == 0) return("")
   df <- as.data.frame(do.call(rbind, rows), stringsAsFactors = FALSE)
@@ -981,6 +991,14 @@
     extra_params <- c(extra_params, sprintf(
       "    abel_eligible_params = c(%s)",
       paste(sprintf("\"%s\"", ac$abel_eligible_params %||% "Cmax"), collapse = ", ")))
+  }
+  if (identical(analysis_type, "ABE") && !is.null(ac$be_limits_per_param)) {
+    lp <- ac$be_limits_per_param
+    lim_code <- function(l) sprintf("list(lower = %s, upper = %s, type = \"%s\")",
+                                    format(as.numeric(l$lower %||% 80)), format(as.numeric(l$upper %||% 125)),
+                                    l$type %||% "fixed")
+    extra_params <- c(extra_params, sprintf(
+      "    be_limits_per_param = list(Cmax = %s, AUC = %s)", lim_code(lp$Cmax), lim_code(lp$AUC)))
   }
   if (is_parallel) {
     pm <- be_results$parallel_model

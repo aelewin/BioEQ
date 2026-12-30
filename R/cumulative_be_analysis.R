@@ -34,7 +34,8 @@ generate_cumulative_be_plots <- function(data, parameters = c("Cmax", "AUC0t", "
 
   # Check if study design supports cumulative analysis
   if (!is.null(study_design) && study_design == "parallel") {
-    return(list(error = "Cumulative analysis not supported for parallel studies"))
+    return(list(error = "Cumulative analysis not supported for parallel studies",
+                study_design = "parallel"))
   }
 
   bioeq_log(sprintf("Setting up Cumulative BE Analysis: parameters=%s, method=%s, design=%s",
@@ -233,7 +234,7 @@ perform_progressive_be_analysis <- function(data, parameter, subject_order,
           point_estimate = be_result$point_estimate,
           ci_lower = be_result$ci_lower,
           ci_upper = be_result$ci_upper,
-          within_be_limits = (be_result$ci_lower >= be_lower && be_result$ci_upper <= be_upper),
+          within_be_limits = isTRUE(be_within_limits(be_result$ci_lower, be_result$ci_upper, be_lower, be_upper)),
           analysis_successful = TRUE,
           error_message = "",
           stringsAsFactors = FALSE
@@ -399,8 +400,14 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed",
 
   bioeq_log(sprintf("Prepared ANOVA data: %d rows for %d subjects", nrow(anova_data), n_subjects), "DEBUG")
 
+  # The ANOVA model needs >= 2 sequences; an early subset with one sequence
+  # goes straight to the paired calculation below (same result as when the
+  # model fit failed, without the fitting error).
+  multi_seq <- !("sequence" %in% names(anova_data)) ||
+    dplyr::n_distinct(anova_data$sequence) >= 2
+
   # Try to use existing ANOVA function
-  tryCatch({
+  if (multi_seq) tryCatch({
     anova_result <- perform_simple_anova(
       nca_data = anova_data,
       parameters = parameter,

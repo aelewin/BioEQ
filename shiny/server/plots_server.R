@@ -366,8 +366,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
           c("Cmax", "AUC0t", "AUC0inf")
         }
 
-        # Detect study design
-        study_design <- if (!is.null(config) && !is.null(config$study_design)) {
+        # Study design of the BE run (config$study_design may be "auto")
+        study_design <- if (!is.null(be_data$design)) {
+          be_data$design
+        } else if (!is.null(config) && !is.null(config$detected_design)) {
+          config$detected_design
+        } else if (!is.null(config) && !is.null(config$study_design)) {
           config$study_design
         } else {
           "2x2x2"  # Default assumption
@@ -485,6 +489,11 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         ))
       }
       
+      if (identical(plot_data$study_design, "parallel")) {
+        return(div(class = "alert alert-info",
+          icon("info-circle"), " Cumulative T/R analysis is not available for parallel designs."))
+      }
+
       if (!is.null(plot_data$error)) {
         return(div(class = "alert alert-danger",
           strong("Error: "), plot_data$error
@@ -497,6 +506,11 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
     # Individual T/R Ratio Plot Tab
     output$be_ci_display <- renderUI({
       req(plot_values$plot_objects)
+
+      if (identical(plot_values$plot_objects$cumulative_be$study_design, "parallel")) {
+        return(div(class = "alert alert-info",
+          icon("info-circle"), " Individual T/R ratios are not available for parallel designs."))
+      }
       
       # Get available parameters from actual data
       available_params <- if (!is.null(plot_values$plot_objects$cumulative_be$analysis_data)) {
@@ -519,7 +533,7 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       div(class = "plot-card",
         div(class = "plot-card-body",
           div(class = "mb-3",
-            p("Individual subject Test/Reference ratios for bioequivalence analysis. Each point represents one subject's T/R ratio. Red dashed lines show bioequivalence limits (80-125%).",
+            p("Individual subject Test/Reference ratios for bioequivalence analysis. Each point represents one subject's T/R ratio. Red dashed lines show the Analysis Setup bioequivalence limits for the selected parameter.",
               style = "color: var(--neutral-600); font-size: 14px; margin-bottom: 15px;")
           ),
           
@@ -972,10 +986,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         
         tryCatch({
           # Create initial simple T/R ratio plot
+          tr_def <- setup_be_defaults(cumulative_setup$config, default_param)
           tr_plot <- create_simple_tr_plot(
             data = cumulative_setup$analysis_data,
             parameter = default_param,
-            subject_order = default_order
+            subject_order = default_order,
+            be_limits = c(tr_def$lower, tr_def$upper)
           )
           
           # Convert to plotly with custom hover
@@ -1143,9 +1159,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             if (!is.null(input$custom_subject_order) && nchar(input$custom_subject_order) > 0) {
               # Parse custom order
               custom_order <- trimws(strsplit(input$custom_subject_order, ",")[[1]])
-              custom_order <- as.numeric(custom_order[!is.na(as.numeric(custom_order))])
-              # Validate subjects exist
-              valid_subjects <- intersect(custom_order, available_subjects)
+              # Validate subjects exist (IDs matched as text: numeric or alphanumeric)
+              valid_subjects <- available_subjects[match(custom_order, as.character(available_subjects))]
+              valid_subjects <- unique(valid_subjects[!is.na(valid_subjects)])
               if (length(valid_subjects) > 0) valid_subjects else sort(available_subjects)
             } else {
               sort(available_subjects)
@@ -1263,9 +1279,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             if (!is.null(input$individual_tr_custom_order) && nchar(input$individual_tr_custom_order) > 0) {
               # Parse custom order
               custom_order <- trimws(strsplit(input$individual_tr_custom_order, ",")[[1]])
-              custom_order <- as.numeric(custom_order[!is.na(as.numeric(custom_order))])
-              # Validate subjects exist
-              valid_subjects <- intersect(custom_order, available_subjects)
+              # Validate subjects exist (IDs matched as text: numeric or alphanumeric)
+              valid_subjects <- available_subjects[match(custom_order, as.character(available_subjects))]
+              valid_subjects <- unique(valid_subjects[!is.na(valid_subjects)])
               if (length(valid_subjects) > 0) valid_subjects else sort(available_subjects)
             } else {
               sort(available_subjects)
@@ -1277,10 +1293,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                          input$individual_tr_parameter, paste(subject_order, collapse = ", ")), "DEBUG")
 
         # Create simple T/R ratio plot
+        tr_def <- setup_be_defaults(cumulative_setup$config, input$individual_tr_parameter)
         tr_plot <- create_simple_tr_plot(
           data = cumulative_setup$analysis_data,
           parameter = input$individual_tr_parameter,
-          subject_order = subject_order
+          subject_order = subject_order,
+          be_limits = c(tr_def$lower, tr_def$upper)
         )
         
         # Convert to plotly for interactivity with custom hover

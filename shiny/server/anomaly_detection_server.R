@@ -496,9 +496,8 @@ anomaly_detection_server <- function(id, uploaded_data, be_inputs) {
             return(base_row)
           }
 
-          pass <- isTRUE(!is.na(res$ci_lower) && !is.na(res$ci_upper) &&
-                         res$ci_lower >= sg_lo * 100 &&
-                         res$ci_upper <= sg_hi * 100)
+          pass <- isTRUE(be_within_limits(res$ci_lower, res$ci_upper,
+                                          sg_lo * 100, sg_hi * 100))
 
           base_row$PE_pct   <- res$point_estimate
           base_row$CI_lower <- res$ci_lower
