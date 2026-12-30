@@ -775,6 +775,8 @@ plot_be_confidence_intervals_static <- function(be_results) {
     stop("No confidence intervals available for plotting")
   }
   
+  ci_level <- round(ci_data[[1]]$confidence_level %||% 90, 2)
+  
   # Prepare data for plotting
   plot_data <- data.frame(
     Parameter = names(ci_data),
@@ -801,9 +803,9 @@ plot_be_confidence_intervals_static <- function(be_results) {
     geom_errorbar(aes(ymin = Lower, ymax = Upper), width = 0.2, linewidth = 1) +
     geom_hline(yintercept = c(80, 125), linetype = "dashed", color = "red", alpha = 0.7) +
     geom_hline(yintercept = 100, linetype = "solid", color = "gray", alpha = 0.5) +
-    labs(title = "90% Confidence Intervals for Bioequivalence",
+    labs(title = sprintf("%g%% Confidence Intervals for Bioequivalence", ci_level),
          subtitle = "Red dashed lines show bioequivalence limits (80-125%)",
-         y = "Ratio (%) with 90% CI", x = "PK Parameter") +
+         y = sprintf("Ratio (%%) with %g%% CI", ci_level), x = "PK Parameter") +
     theme_minimal() +
     theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
     coord_cartesian(ylim = c(y_min, y_max))
@@ -827,6 +829,8 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
     stop("No confidence intervals available for plotting")
   }
   
+  ci_level <- round(ci_data[[1]]$confidence_level %||% 90, 2)
+  
   # Prepare data for plotting
   plot_data <- data.frame(
     Parameter = names(ci_data),
@@ -839,7 +843,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
   # Add bioequivalence limits
   plot_data$BE_Lower <- 80
   plot_data$BE_Upper <- 125
-  plot_data$BE_Status <- ifelse(plot_data$Lower >= 80 & plot_data$Upper <= 125, 
+  plot_data$BE_Status <- ifelse(round(plot_data$Lower, 2) >= 80 & round(plot_data$Upper, 2) <= 125, 
                                 "Bioequivalent", "Not Bioequivalent")
   
   # Calculate dynamic y-axis limits based on data
@@ -870,11 +874,11 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
         width = 8,
         color = ifelse(plot_data$BE_Status == "Bioequivalent", "blue", "red")
       ),
-      name = "90% CI",
+      name = sprintf("%g%% CI", ci_level),
       hovertemplate = paste(
         "<b>Parameter:</b> %{x}<br>",
         "<b>Point Estimate:</b> %{y:.2f}%<br>",
-        "<b>90% CI:</b> [%{text}]<br>",
+        sprintf("<b>%g%% CI:</b> [%%{text}]<br>", ci_level),
         "<b>Status:</b> %{text}<br>",
         "<extra></extra>"
       ),
@@ -900,7 +904,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
     
     layout(
       title = list(
-        text = "90% Confidence Intervals for Bioequivalence",
+        text = sprintf("%g%% Confidence Intervals for Bioequivalence", ci_level),
         font = list(size = 16)
       ),
       xaxis = list(
@@ -908,7 +912,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
         tickangle = 45
       ),
       yaxis = list(
-        title = "Ratio (%) with 90% CI",
+        title = sprintf("Ratio (%%) with %g%% CI", ci_level),
         range = c(y_min, y_max)
       ),
       hovermode = "closest",

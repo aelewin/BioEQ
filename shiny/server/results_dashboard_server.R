@@ -1909,17 +1909,25 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
     output$outlier_summary <- renderUI({
       oa <- be_results()$outlier_analysis
       if (is.null(oa)) return(NULL)
-      tab <- outlier_summary_table(oa)
-      tagList(br(), div(class = "summary-card",
-        h4("Outlier Detection Summary"),
+      html_table <- function(tab) {
         tags$table(class = "table table-striped table-condensed",
           tags$thead(tags$tr(lapply(names(tab), tags$th))),
           tags$tbody(lapply(seq_len(nrow(tab)), function(i)
-            tags$tr(lapply(unname(unlist(tab[i, ])), tags$td))))),
+            tags$tr(lapply(unname(unlist(tab[i, ])), function(v)
+              tags$td(style = if (identical(v, "PASS")) "color: #28a745; font-weight: bold;"
+                              else if (identical(v, "FAIL")) "color: #dc3545; font-weight: bold;", v))))))
+      }
+      tagList(br(), fluidRow(column(12, div(class = "summary-card",
+        h4("Outlier Detection Summary"),
+        html_table(outlier_summary_table(oa)),
         p(class = "text-muted", sprintf(
-          "replicateBE, studentized residuals of the Reference model, fence %s \u00d7 IQR. CVwR without Outliers excludes the listed subjects; the BE analysis includes all data.",
-          format(oa$fence)))
-      ))
+          "replicateBE, studentized residuals of the Reference model, fence %s \u00d7 IQR. CVwR without Outliers excludes the listed subjects. Recalculated Limits use that CVwR; CI, GMR and BE apply them to the point estimate and CI from all data.",
+          format(oa$fence))),
+        h4("Results without Outlying Subjects"),
+        html_table(outlier_excluded_table(oa)),
+        p(class = "text-muted",
+          "Same model and settings, refitted without the subjects listed for each parameter. Limits use the CVwR of the retained data.")
+      ))))
     })
 
     # Carryover summary output
@@ -2071,7 +2079,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         
         # Compute dynamic CI label from alpha
         alpha_level <- analysis_cfg$alpha_level %||% 0.05
-        ci_pct <- round((1 - alpha_level * 2) * 100)
+        ci_pct <- round((1 - alpha_level * 2) * 100, 2)
         ci_label <- paste0(ci_pct, "% CI")
         
         # Get analysis type and method
@@ -2233,7 +2241,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
                 "\u2014"
               }
             } else {
-              criterion_str  <- sprintf("90%% CI: [%.2f%%, %.2f%%]", ci$ci_lower, ci$ci_upper)
+              criterion_str  <- sprintf("%s: [%.2f%%, %.2f%%]", ci_label, ci$ci_lower, ci$ci_upper)
               constraint_str <- "80\u2013125% (standard ABE, s_wR < 0.294)"
             }
 
@@ -2648,11 +2656,11 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         tse   <- param_result$treatment_se   %||% NA
         tdf   <- param_result$residual_df    %||% NA
         if (!is.na(tcoef) && !is.na(tse) && !is.na(tdf) && tdf > 0) {
-          t_crit_be  <- qt(0.95, tdf)
+          t_crit_be  <- qt(1 - (analysis_config()$alpha_level %||% 0.05), tdf)
           gmr_val    <- 100 * exp(tcoef)
           ci_lo_be   <- 100 * exp(tcoef - t_crit_be * tse)
           ci_hi_be   <- 100 * exp(tcoef + t_crit_be * tse)
-          be_pass    <- ci_lo_be >= 80.0 && ci_hi_be <= 125.0
+          be_pass    <- isTRUE(be_within_limits(ci_lo_be, ci_hi_be, 80, 125))
         } else {
           gmr_val <- ci_lo_be <- ci_hi_be <- NA
           be_pass <- FALSE

@@ -1731,7 +1731,7 @@ server <- function(input, output, session) {
           Point_Estimate_Pct = round(ci$point_estimate, 4),
           CI_Lower_Pct = round(ci$ci_lower, 4),
           CI_Upper_Pct = round(ci$ci_upper, 4),
-          Confidence_Level = ci$confidence_level %||% 90,
+          Confidence_Level = ci$confidence_level %||% (100 * (1 - 2 * (values$analysis_config$alpha_level %||% 0.05))),
           Geometric_Mean_Ratio = round(ci$geometric_mean_ratio %||% (ci$point_estimate / 100), 6),
           BE_Lower_Limit = lower_limit,
           BE_Upper_Limit = upper_limit,
@@ -1804,6 +1804,30 @@ server <- function(input, output, session) {
     }
   )
   
+  # ── Outlier Results: the two outlier tables of the BE Evaluation tab ──
+  output$download_outlier_results <- downloadHandler(
+    filename = function() paste0("outlier_results_", Sys.Date(), ".csv"),
+    content = function(file) {
+      oa <- values$be_results$outlier_analysis
+      meta <- build_metadata("Outlier Results")
+      if (is.null(oa)) {
+        write_export_csv(data.frame(Note = "Outlier detection was not run for this analysis."),
+                         file, meta)
+        return()
+      }
+      meta <- c(meta, paste0("Outlier Fence (x IQR): ", oa$fence))
+      plain <- function(df) {
+        df[] <- lapply(df, function(x) gsub("\u2014|\u2013", "-", x))
+        df
+      }
+      write_export_csv(plain(outlier_summary_table(oa)), file, meta)
+      cat("\nResults without Outlying Subjects\n", file = file, append = TRUE)
+      suppressWarnings(write.table(plain(outlier_excluded_table(oa)), file, sep = ",",
+                                   row.names = FALSE, append = TRUE, quote = TRUE))
+      showNotification("Outlier results exported.", type = "message")
+    }
+  )
+
   # ── 5. Raw Uploaded Data ──
   output$download_raw_data <- downloadHandler(
     filename = function() paste0("raw_uploaded_data_", Sys.Date(), ".csv"),

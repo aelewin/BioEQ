@@ -515,7 +515,7 @@ tagList(
                   selected = "fixed"
                 ),
                 div(style = "font-size: 11px; color: #666; margin-top: 5px;",
-                  "ABE uses our ANOVA engine for treatment comparison and 90% CI construction."
+                  "ABE uses our ANOVA engine for treatment comparison and 100(1 \u2212 2\u03b1)% CI construction."
                 )
               ),
               
@@ -755,20 +755,6 @@ tagList(
                   )
                 )
                 ),
-                conditionalPanel(
-                  condition = "output.is_non_replicate_design == false && !input.include_group",
-                  hr(style = "margin: 15px 0;"),
-                  fluidRow(
-                    title = "replicateBE: studentized residuals of the Reference model. All data are kept.",
-                    column(7, checkboxInput("abe_outlier_analysis", "Outlier detection", value = FALSE)),
-                    column(5,
-                      conditionalPanel(
-                        condition = "input.abe_outlier_analysis",
-                        numericInput("abe_outlier_fence", "Fence (\u00d7 IQR)", value = 2, min = 1.5, max = 3, step = 0.5)
-                      )
-                    )
-                  )
-                )
               )
             )
           )

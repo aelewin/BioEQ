@@ -203,7 +203,8 @@ print_be_analysis_summary <- function(result, elapsed_sec = NULL, config = NULL,
 
   cat("  RESULTS\n")
   cat(sprintf("  %-12s %4s %8s %19s %19s  %s\n",
-              "Parameter", "N", "PE%", "90% CI", "Limits", "Verdict"))
+              "Parameter", "N", "PE%",
+              sprintf("%g%% CI", round(ci_list[[1]]$confidence_level %||% 90, 2)), "Limits", "Verdict"))
 
   footnotes <- character(0)
   be_count <- 0L

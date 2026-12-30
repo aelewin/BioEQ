@@ -362,7 +362,9 @@ observe({
 output$settings_summary <- renderUI({
   
   study_design <- if (!is.null(input$study_design)) input$study_design else "auto"
-  confidence <- 90  # Fixed: 90% CI standard for BE (corresponds to alpha=0.05 two one-sided)
+  summary_alpha <- switch(input$be_analysis_type %||% "ABE",
+    RSABE = input$alpha_level_rsabe, ABEL = input$alpha_level_abel, input$alpha_level)
+  confidence <- round((1 - 2 * (summary_alpha %||% 0.05)) * 100, 2)  # two one-sided tests
   be_lower <- 80    # Standard ABE lower limit (%)
   be_upper <- 125   # Standard ABE upper limit (%)
   log_transform <- TRUE  # Log transformation always applied per regulatory requirements
@@ -606,7 +608,6 @@ observeEvent(input$run_analysis, {
     auc_method = input$auc_method %||% "mixed",
     lambda_z_method = input$lambda_z_method %||% "ttt",
     lambda_z_points = input$lambda_z_points %||% 3,
-    confidence_level = 90,  # Standard 90% CI for BE (alpha=0.05 two one-sided)
     alpha_level = {
       be_type <- input$be_analysis_type %||% "ABE"
       if (be_type == "RSABE") {
@@ -617,6 +618,9 @@ observeEvent(input$run_analysis, {
         input$alpha_level %||% 0.05
       }
     },
+    # Two one-sided tests at alpha give a 100(1 - 2 alpha)% confidence interval
+    confidence_level = 100 * (1 - 2 * (switch(input$be_analysis_type %||% "ABE",
+      RSABE = input$alpha_level_rsabe, ABEL = input$alpha_level_abel, input$alpha_level) %||% 0.05)),
     # BE limits: standard 80-125% (per-parameter overrides below for ABE)
     be_limits = list(lower = 80, upper = 125),
     be_lower = 80,
@@ -1365,11 +1369,7 @@ observeEvent(input$run_analysis, {
                         study_design, length(unique(be_data$Subject)), length(valid_params)), "DEBUG")
 
       # Use the new BE analysis routing system
-      be_analysis_result <- perform_be_analysis_by_type(
-        data = be_data,
-        analysis_type = analysis_config$be_analysis_type,
-        design = study_design,
-        params = list(
+      be_params <- list(
           alpha_level = alpha,
           be_limits = list(lower = be_limits[1] * 100, upper = be_limits[2] * 100),
           be_limits_per_param = analysis_config$be_limits_per_param,
@@ -1390,19 +1390,29 @@ observeEvent(input$run_analysis, {
           # RSABE-specific parameters
           rsabe_method = analysis_config$rsabe_method %||% "fda_linearized"
         )
+      be_analysis_result <- perform_be_analysis_by_type(
+        data = be_data,
+        analysis_type = analysis_config$be_analysis_type,
+        design = study_design,
+        params = be_params
       )
       
       be_analysis_result$missing_periods <- find_missing_periods(values$uploaded_data)
 
-      # Outlier detection (replicate ABE / ABEL, no Group term): informational only
-      outlier_prefix <- switch(analysis_config$be_analysis_type, "ABE" = "abe", "ABEL" = "abel")
-      if (!is.null(outlier_prefix) &&
-          isTRUE(input[[paste0(outlier_prefix, "_outlier_analysis")]]) &&
+      # Outlier detection (replicate ABEL, no Group term): informational only
+      if (identical(analysis_config$be_analysis_type, "ABEL") &&
+          isTRUE(input$abel_outlier_analysis) &&
           !isTRUE(analysis_config$include_group) &&
           "Period" %in% names(be_data) && length(unique(be_data$Period)) > 2) {
-        fence <- input[[paste0(outlier_prefix, "_outlier_fence")]]
-        be_analysis_result$outlier_analysis <- detect_replicate_outliers(
+        fence <- input$abel_outlier_fence
+        oa <- detect_replicate_outliers(
           be_data, valid_params, fence = if (isTRUE(is.finite(fence))) fence else 2)
+        be_analysis_result$outlier_analysis <- outlier_recalculated_assessment(
+          oa, be_analysis_result$confidence_intervals, analysis_config$abel_upper_cap,
+          analysis_config$abel_eligible_params %||% c("Cmax"))
+        be_analysis_result$outlier_analysis <- outlier_excluded_analysis(
+          be_analysis_result$outlier_analysis, be_data, study_design, be_params,
+          be_analysis_result, analysis_config$anova_model, analysis_config$random_effects)
       }
 
       # Store the real BE analysis results and merge ANOVA results

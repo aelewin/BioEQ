@@ -1161,7 +1161,7 @@
   tab <- do.call(rbind, rows)
   colnames(tab) <- c("PK Parameter", "LSM Test", "LSM Ref", "S.E.(Diff)",
                      "GeoLSMean Test", "GeoLSMean Ref", "DF",
-                     "Ratio (%)", "90% CI Lower", "90% CI Upper",
+                     "Ratio (%)", sprintf("%g%% CI %s", round((1 - 2 * alpha) * 100, 2), c("Lower", "Upper")),
                      "Power (%)", cv_header,
                      "Lower Limit", "Upper Limit", "Bioequivalence")
   if (all(tab[["Power (%)"]] == "\u2014")) tab[["Power (%)"]] <- NULL
@@ -1177,7 +1177,7 @@ generate_sas_style_html_report <- function(be_results,
                                            output_file,
                                            data_type = NULL) {
   alpha <- analysis_config$alpha_level %||% 0.05
-  ci_pct <- round((1 - alpha * 2) * 100)
+  ci_pct <- round((1 - alpha * 2) * 100, 2)
   ci_label <- paste0(ci_pct, "% CI")
   design <- be_results$design %||% analysis_config$detected_design %||% "Unknown"
   method <- be_results$be_method %||% be_results$analysis_method %||%
@@ -1240,9 +1240,12 @@ generate_sas_style_html_report <- function(be_results,
   oa <- be_results$outlier_analysis
   outlier_block <- if (is.null(oa)) "" else paste0(
     "<p class='sas-note'>replicateBE, studentized residuals of the Reference model, fence ",
-    format(oa$fence), " &times; IQR. CVwR without Outliers excludes the listed subjects; ",
-    "the BE analysis includes all data.</p>",
-    .df_to_html(outlier_summary_table(oa)))
+    format(oa$fence), " &times; IQR. CVwR without Outliers excludes the listed subjects. ",
+    "Recalculated Limits use that CVwR; CI, GMR and BE apply them to the point estimate and CI from all data.</p>",
+    .df_to_html(outlier_summary_table(oa)),
+    "<p class='sas-note'><b>Results without Outlying Subjects.</b> Same model and settings, ",
+    "refitted without the subjects listed for each parameter. Limits use the CVwR of the retained data.</p>",
+    .df_to_html(outlier_excluded_table(oa)))
 
   # ── Reproducible Analysis Summary ─────────────────────────────────────────
   code_block <- .section_reproducible_code(analysis_config, be_results, ran_nca)

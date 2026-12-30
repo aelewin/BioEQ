@@ -349,16 +349,89 @@ find_missing_periods <- function(data) {
   list(is_concentration = is_conc, applicable = TRUE, table = do.call(rbind, rows))
 }
 
-# One row per parameter, shared by the results tab and the HTML report
+# Second assessment with limits from CVwR without the outlying subjects
+# (replicateBE L.rec/U.rec, CI.rec, GMR.rec, BE.rec). PE and CI are those of the
+# main ABEL run (all data). The cap setting and the parameters selected for
+# scaling match the main run; other parameters keep fixed limits and get none.
+outlier_recalculated_assessment <- function(oa, ci_list, cap_input, eligible = "Cmax") {
+  regulator <- abel_regulator(cap_input)$reg
+  for (nm in names(oa$parameters)) {
+    r <- oa$parameters[[nm]]
+    ci <- ci_list[[nm]]
+    if (is.null(r$cv_wr_without) || is.null(ci) || !toupper(nm) %in% toupper(eligible)) next
+    lim <- as.numeric(PowerTOST::scABEL(CV = r$cv_wr_without / 100, regulator = regulator))
+    dec <- abel_decision(ci$point_estimate, ci$ci_lower, ci$ci_upper, lim)
+    oa$parameters[[nm]] <- c(r, list(limits_rec = 100 * lim), dec)
+  }
+  oa
+}
+
+# BE analysis refitted without each parameter's outlying subjects: same model
+# and settings as the main run, so limits follow from the CVwR of the retained
+# data. Parameters without outliers carry the main-run result.
+outlier_excluded_analysis <- function(oa, data, design, params, main, anova_model,
+                                      random_effects) {
+  oa$ci_level <- 100 * (1 - 2 * params$alpha_level)
+  for (nm in names(oa$parameters)) {
+    removed <- oa$parameters[[nm]]$subjects
+    res <- if (!length(removed)) main else tryCatch({
+      keep <- data[!as.character(data$Subject) %in% removed, ]
+      col <- params$pk_parameters[sub("^(ln|log)", "", params$pk_parameters) == nm][1]
+      # Unscaled parameters are read from the log-scale model
+      ln_col <- paste0("ln", nm)
+      if (!ln_col %in% names(keep)) keep[[ln_col]] <- log(keep[[nm]])
+      params$pk_parameters <- col
+      params$anova_results <- perform_simple_anova(keep, ln_col, anova_model, random_effects,
+                                                   alpha = 2 * params$alpha_level)
+      perform_be_analysis_by_type(keep, "ABEL", design, params)
+    }, error = function(e) {
+      bioeq_log(sprintf("Analysis without outliers failed for %s: %s", nm, e$message), "ERROR")
+      NULL
+    })
+    oa$parameters[[nm]]$excluded <- list(ci = res$confidence_intervals[[nm]],
+                                         pass = res$be_conclusions[[nm]])
+  }
+  oa
+}
+
+# Results without the outlying subjects, one row per parameter
+outlier_excluded_table <- function(oa) {
+  rows <- lapply(names(oa$parameters), function(nm) {
+    r <- oa$parameters[[nm]]
+    ci <- r$excluded$ci
+    na <- "\u2014"
+    removed <- if (length(r$subjects)) paste(r$subjects, collapse = ", ") else "None"
+    lim <- ci$limits_used
+    data.frame(
+      Parameter = nm, `Subjects Removed` = removed,
+      N = if (is.null(ci$n_subjects)) na else as.character(ci$n_subjects),
+      `Point Estimate` = if (is.null(ci)) na else sprintf("%.2f%%", ci$point_estimate),
+      `CI Lower` = if (is.null(ci)) na else sprintf("%.2f%%", ci$ci_lower),
+      `CI Upper` = if (is.null(ci)) na else sprintf("%.2f%%", ci$ci_upper),
+      `BE Criteria` = if (is.null(lim)) na else sprintf("%.2f%% \u2013 %.2f%% (%s)", lim$lower, lim$upper,
+        switch(lim$type, expanded = "expanded ABEL", nti = "NTI", "fixed")),
+      `BE Status` = if (is.null(r$excluded$pass)) na else if (isTRUE(r$excluded$pass)) "PASS" else "FAIL",
+      check.names = FALSE, stringsAsFactors = FALSE)
+  })
+  tab <- do.call(rbind, rows)
+  names(tab) <- sub("^CI ", sprintf("%g%% CI ", oa$ci_level), names(tab))
+  tab
+}
+
+# One row per parameter, shared by the results tab, report and export
 outlier_summary_table <- function(oa) {
   rows <- lapply(names(oa$parameters), function(nm) {
     r <- oa$parameters[[nm]]
     found <- if (!is.null(r$error)) paste("Not available:", r$error)
              else if (length(r$subjects) == 0) "None"
              else paste(sprintf("%s (%s)", r$subjects, r$sequences), collapse = ", ")
+    verdict <- function(x) if (is.null(x)) "\u2014" else if (x) "pass" else "fail"
     data.frame(`PK Parameter` = nm, `Outlying Subjects (Sequence)` = found,
                `CVwR without Outliers (%)` = if (is.null(r$cv_wr_without)) "\u2014"
                                              else sprintf("%.2f", r$cv_wr_without),
+               `Recalculated Limits (%)` = if (is.null(r$limits_rec)) "\u2014"
+                                           else sprintf("%.2f \u2013 %.2f", r$limits_rec[1], r$limits_rec[2]),
+               CI = verdict(r$ci_pass), GMR = verdict(r$gmr_pass), BE = verdict(r$be_pass),
                check.names = FALSE, stringsAsFactors = FALSE)
   })
   do.call(rbind, rows)
@@ -522,6 +595,9 @@ perform_abel <- function(data, design = "auto", params = list()) {
     return(base_upper %in% eligible)
   }
   
+  # Also used for unscaled parameters and the run summary
+  abel_regulator_code <- abel_regulator(params$abel_upper_cap)$code
+
   # Detect replicate design
   design_info <- detect_replicate_design(data)
   
@@ -687,14 +763,14 @@ perform_abel <- function(data, design = "auto", params = list()) {
           fixed_lower <- 80.0
           fixed_upper <- 125.0
           
-          be_pass <- (ci_lo_val >= fixed_lower) && (ci_hi_val <= fixed_upper)
+          be_pass <- isTRUE(be_within_limits(ci_lo_val, ci_hi_val, fixed_lower, fixed_upper))
           
           ci_list[[base_param_name]] <- list(
             parameter = base_param_name,
             point_estimate = pe,
             ci_lower = ci_lo_val,
             ci_upper = ci_hi_val,
-            confidence_level = (1 - alpha) * 100,
+            confidence_level = (1 - 2 * alpha) * 100,
             geometric_mean_ratio = pe / 100,
             within_limits = be_pass,
             # Fixed limits - no scaling
@@ -985,7 +1061,8 @@ perform_abel <- function(data, design = "auto", params = list()) {
         log(as.numeric(data[[param_to_use]]))
       }
       real_anova <- tryCatch({
-        fit_rsabe_model(anova_input, log_col, anova_model = if (use_method_a) "fixed" else "nlme")
+        fit_rsabe_model(anova_input, log_col, anova_model = if (use_method_a) "fixed" else "nlme",
+                        alpha = alpha)
       }, error = function(e) {
         bioeq_log(sprintf("Could not fit independent ANOVA model for %s: %s", base_param_name, e$message), "WARNING")
         NULL
@@ -1121,8 +1198,8 @@ perform_abel <- function(data, design = "auto", params = list()) {
       
       conclusion_list[[base_param_name]] <- be_pass
 
-      bioeq_log(sprintf("%s: GMR=%.4f, 90%% CI [%.4f, %.4f], CV_WR=%.2f%%, BE=%s",
-                        base_param_name, gmr, ci_lo, ci_hi, cv_wr, ifelse(be_pass, "Pass", "Fail")), "DEBUG")
+      bioeq_log(sprintf("%s: GMR=%.4f, %g%% CI [%.4f, %.4f], CV_WR=%.2f%%, BE=%s",
+                        base_param_name, gmr, round((1 - 2 * alpha) * 100, 2), ci_lo, ci_hi, cv_wr, ifelse(be_pass, "Pass", "Fail")), "DEBUG")
 
     }, error = function(e) {
       bioeq_log(sprintf("Error analyzing %s: %s", param, e$message), "ERROR")
@@ -1714,7 +1791,7 @@ extract_be_from_anova <- function(anova_results, alpha = 0.05, be_limits = c(0.8
     
     # Calculate 90% confidence interval for the difference in log means
     # CI = (Ln(Mean_T) - Ln(Mean_R)) ± t * (standard error of the difference)
-    confidence_level <- 1 - alpha
+    confidence_level <- 1 - 2 * alpha
     
     # Validate degrees of freedom
     if (is.na(df) || is.null(df) || df <= 0) {
@@ -2354,8 +2431,8 @@ calculate_unscaled_ci <- function(mixed_result, alpha) {
   ci_lower       <- exp(ci_lower_log) * 100
   ci_upper       <- exp(ci_upper_log) * 100
 
-  bioeq_log(sprintf("Treatment diff (log)=%.6f SE=%.6f DF=%.1f -> 90%% CI [%.4f%%, %.4f%%]",
-                     treatment_diff, treatment_se, df_val, ci_lower, ci_upper), "DEBUG")
+  bioeq_log(sprintf("Treatment diff (log)=%.6f SE=%.6f DF=%.1f -> %g%% CI [%.4f%%, %.4f%%]",
+                     treatment_diff, treatment_se, df_val, round((1 - 2 * alpha) * 100, 2), ci_lower, ci_upper), "DEBUG")
 
   return(list(
     point_estimate   = point_estimate,
@@ -2706,15 +2783,9 @@ evaluate_bioequivalence <- function(confidence_intervals, be_limits) {
     }
 
     tryCatch({
-      lim_type <- if (is.null(ci$limits_used)) "fixed" else be_limit_type(ci$limits_used)
-      if (lim_type %in% c("fixed", "nti")) {
-        # Fixed limits: two-decimal rounding of the CI bounds (EMA 4.1.8)
-        condition1 <- round(ci_lower, 2) >= param_lower
-        condition2 <- round(ci_upper, 2) <= param_upper
-      } else {
-        condition1 <- ci_lower >= param_lower
-        condition2 <- ci_upper <= param_upper
-      }
+      # CI bounds are rounded to two decimals for every limit type
+      condition1 <- round(ci_lower, 2) >= param_lower
+      condition2 <- round(ci_upper, 2) <= param_upper
 
       if (is.na(condition1) || is.na(condition2)) {
         bioeq_log(sprintf("NA conditions in BE evaluation for %s", param), "DEBUG")

@@ -405,7 +405,7 @@ fit_rsabe_seq_variance <- function(values, sequence) {
 #' @param anova_model ANOVA method: "fixed" or "nlme"
 #' @return List with d_hat (treatment diff), se_d, df_d, model details
 #' @export
-fit_rsabe_model <- function(data, param_col, anova_model = "fixed") {
+fit_rsabe_model <- function(data, param_col, anova_model = "fixed", alpha = 0.05) {
   
   # Prepare data
   model_data <- data[!is.na(data[[param_col]]), ]
@@ -518,7 +518,7 @@ fit_rsabe_model <- function(data, param_col, anova_model = "fixed") {
   # two individual means visible (and their geometric-mean back-transforms),
   # matching how SAS PROC GLM/MIXED reports FORM LSMEANs alongside the estimate.
   drug_levels <- levels(model_data$drug)
-  lsmeans_result <- compute_lsmeans_ci(model, drug_levels[1], drug_levels[2], level = 0.90)
+  lsmeans_result <- compute_lsmeans_ci(model, drug_levels[1], drug_levels[2], level = 1 - 2 * alpha)
   if (is.null(lsmeans_result)) {
     bioeq_log("Could not compute LSMeans via emmeans", "WARNING")
   }
@@ -1206,8 +1206,8 @@ perform_rsabe <- function(data, design = "auto", params = list()) {
         }
         
         # FDA Point Estimate Constraint: PE must be within 80-125%
-        pe_within_constraint <- (model_result$pe_ratio >= pe_constraint_lower) && 
-                                 (model_result$pe_ratio <= pe_constraint_upper)
+        pe_within_constraint <- isTRUE(be_within_limits(model_result$pe_ratio, model_result$pe_ratio,
+                                                       pe_constraint_lower, pe_constraint_upper))
         
         # Overall RSABE pass: scaling criterion + PE constraint
         be_pass <- rsabe_test$rsabe_pass && pe_within_constraint
@@ -1300,7 +1300,7 @@ perform_rsabe <- function(data, design = "auto", params = list()) {
             base_param_name), "WARNING")
         }
 
-        be_pass <- (ci_lower_val >= 80.0) && (ci_upper_val <= 125.0)
+        be_pass <- isTRUE(be_within_limits(ci_lower_val, ci_upper_val, 80, 125))
 
         bioeq_log(sprintf("[%s] ABE: PE=%.2f%%, CI [%.2f%%, %.2f%%], Limits [80%%, 125%%], BE=%s",
                           base_param_name, pe_val, ci_lower_val, ci_upper_val, ifelse(be_pass, "Pass", "Fail")), "DEBUG")

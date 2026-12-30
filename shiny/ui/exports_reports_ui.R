@@ -124,6 +124,9 @@ fluidPage(
                   class = "btn-outline-primary btn-sm export-btn"),
                 downloadButton("download_be_results",
                   "BE Assessment Results",
+                  class = "btn-outline-primary btn-sm export-btn"),
+                downloadButton("download_outlier_results",
+                  "Outlier Results",
                   class = "btn-outline-primary btn-sm export-btn")
               )
             ),
