@@ -170,7 +170,8 @@ prepare_cumulative_data <- function(data) {
 #' @param be_limits BE limits as vector c(lower, upper)
 #' @return Data frame with progressive analysis results
 perform_progressive_be_analysis <- function(data, parameter, subject_order, 
-                                          anova_method = "fixed", be_limits = c(0.8, 1.25)) {
+                                          anova_method = "fixed", be_limits = c(0.8, 1.25),
+                                          anova_args = list()) {
   
   bioeq_log(sprintf("Starting Progressive BE Analysis for %s, subject order: %s",
                     parameter, paste(subject_order, collapse = ", ")), "DEBUG")
@@ -215,7 +216,8 @@ perform_progressive_be_analysis <- function(data, parameter, subject_order,
       be_result <- perform_subset_be_analysis(
         data = subset_data,
         parameter = log_parameter,
-        anova_method = anova_method
+        anova_method = anova_method,
+        anova_args = anova_args
       )
       
       if (!is.null(be_result) && !is.null(be_result$point_estimate) && 
@@ -289,8 +291,13 @@ perform_progressive_be_analysis <- function(data, parameter, subject_order,
 #' @param data Subset of PK data
 #' @param parameter PK parameter to analyze (should be log-transformed)
 #' @param anova_method ANOVA method to use
+#' @param anova_args Optional list of further perform_simple_anova() arguments
+#'   (random_effects, include_group, include_group_treatment_interaction,
+#'   include_group_treatment_in_model, alpha = two-sided CI alpha)
 #' @return List with point estimate and confidence intervals
-perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") {
+perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed",
+                                       anova_args = list()) {
+  ci_alpha <- anova_args$alpha %||% 0.1
   
   # Validate that we have the parameter
   if (!parameter %in% names(data)) {
@@ -349,11 +356,14 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
   # The ANOVA function expects NCA results format with one row per subject-treatment
   
   # Check if we already have NCA-style data (one row per subject-treatment)
+  # One row per subject-period (replicate designs have several periods per
+  # subject-treatment) = NCA format. More rows than that = concentration-time.
+  key_cols <- if ("period" %in% names(valid_data)) c("subject", "period") else c("subject", "treatment")
   subject_treatment_combinations <- valid_data %>%
-    group_by(subject, treatment) %>%
+    group_by(dplyr::across(dplyr::all_of(key_cols))) %>%
     summarise(n_rows = n(), .groups = 'drop')
   
-  # If we have multiple rows per subject-treatment, this is concentration-time data
+  # If we have multiple rows per subject-period, this is concentration-time data
   # We need to extract the PK parameter values (already calculated)
   if (any(subject_treatment_combinations$n_rows > 1)) {
     # Extract unique parameter values for each subject-treatment combination
@@ -380,7 +390,7 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
   # Check for balanced design (each subject should have both treatments)
   subject_treatment_counts <- anova_data %>%
     group_by(subject) %>%
-    summarise(n_treatments = n(), .groups = 'drop')
+    summarise(n_treatments = dplyr::n_distinct(treatment), .groups = 'drop')
   
   if (any(subject_treatment_counts$n_treatments < 2)) {
     bioeq_log("Unbalanced design - some subjects missing treatments", "DEBUG")
@@ -394,7 +404,12 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
     anova_result <- perform_simple_anova(
       nca_data = anova_data,
       parameters = parameter,
-      anova_model = anova_method
+      anova_model = anova_method,
+      random_effects = anova_args$random_effects %||% "(1|subject)",
+      include_group = isTRUE(anova_args$include_group),
+      include_group_treatment_interaction = isTRUE(anova_args$include_group_treatment_interaction),
+      alpha = ci_alpha,
+      include_group_treatment_in_model = isTRUE(anova_args$include_group_treatment_in_model)
     )
     
     if (!is.null(anova_result[[parameter]]) && is.null(anova_result[[parameter]]$error)) {
@@ -421,8 +436,8 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
   # Manual BE calculation as fallback
   tryCatch({
     # Get Test and Reference values for each subject
-    test_data <- anova_data[anova_data$treatment == "Test", ]
-    ref_data <- anova_data[anova_data$treatment == "Reference", ]
+    test_data <- anova_data[anova_data$treatment == test_label, ]
+    ref_data <- anova_data[anova_data$treatment == ref_label, ]
     
     # Ensure we have matching subjects
     test_subjects <- sort(test_data$subject)
@@ -455,8 +470,8 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
     se_diff <- sd(log_differences) / sqrt(n)
     df <- n - 1
     
-    # 90% confidence interval
-    t_critical <- qt(0.95, df)  # 90% CI = 5% in each tail
+    # (1 - ci_alpha) confidence interval
+    t_critical <- qt(1 - ci_alpha / 2, df)
     
     ci_lower_log <- mean_diff - t_critical * se_diff
     ci_upper_log <- mean_diff + t_critical * se_diff
@@ -490,7 +505,8 @@ perform_subset_be_analysis <- function(data, parameter, anova_method = "fixed") 
 #' @param be_limits BE acceptance limits as vector c(lower, upper)
 #' @param interactive Whether to create interactive plot (for consistency)
 #' @return ggplot object
-create_cumulative_plot <- function(cumulative_data, parameter, be_limits, interactive = TRUE) {
+create_cumulative_plot <- function(cumulative_data, parameter, be_limits, interactive = TRUE,
+                                   ci_level = 90) {
   
   # Suppress global variable warnings
   n_subjects <- point_estimate <- ci_lower <- ci_upper <- NULL
@@ -540,16 +556,16 @@ create_cumulative_plot <- function(cumulative_data, parameter, be_limits, intera
     ) +
     
     ggplot2::scale_y_continuous(
-      name = "Ratio (%) with 90% CI",
+      name = sprintf("Ratio (%%) with %s%% CI", format(round(ci_level, 2), nsmall = 0)),
       limits = c(
-        min(70, min(plot_data$ci_lower, na.rm = TRUE) * 0.95),
-        max(140, max(plot_data$ci_upper, na.rm = TRUE) * 1.05)
+        min(70, be_lower * 0.97, min(plot_data$ci_lower, na.rm = TRUE) * 0.95),
+        max(140, be_upper * 1.03, max(plot_data$ci_upper, na.rm = TRUE) * 1.05)
       )
     ) +
     
     ggplot2::labs(
       title = paste('Cumulative Bioequivalence Analysis:', parameter),
-      subtitle = "Red dashed lines show bioequivalence limits (80-125%)"
+      subtitle = sprintf("Red dashed lines show bioequivalence limits (%.2f-%.2f%%)", be_lower, be_upper)
     ) +
     
     ggplot2::theme_minimal() +
@@ -559,4 +575,33 @@ create_cumulative_plot <- function(cumulative_data, parameter, be_limits, intera
   
   # Return static plot (non-interactive by default for simplicity)
   return(p)
+}
+
+#' Analysis Setup defaults for cumulative / subgroup BE
+#'
+#' @param config analysis_config list saved by the BE run
+#' @param param PK parameter name (e.g. "Cmax", "AUC0t", "lnAUC0inf")
+#' @return list(lower, upper) in percent, ci_level (percent), and anova_args
+#'   for perform_subset_be_analysis() / perform_progressive_be_analysis()
+setup_be_defaults <- function(config, param = "Cmax") {
+  base <- sub("^ln", "", param %||% "Cmax")
+  pp <- config$be_limits_per_param
+  lim <- if (identical(base, "Cmax") && !is.null(pp$Cmax)) pp$Cmax
+         else if (grepl("^AUC|^pAUC", base) && !is.null(pp$AUC)) pp$AUC
+         else list(lower = config$be_limits$lower %||% 80,
+                   upper = config$be_limits$upper %||% 125)
+  alpha <- config$alpha_level %||% 0.05
+  list(
+    lower = as.numeric(lim$lower %||% 80),
+    upper = as.numeric(lim$upper %||% 125),
+    ci_level = (1 - 2 * alpha) * 100,
+    anova_method = config$anova_model %||% "fixed",
+    anova_args = list(
+      random_effects = config$random_effects %||% "(1|subject)",
+      include_group = isTRUE(config$include_group),
+      include_group_treatment_interaction = isTRUE(config$include_group_treatment_interaction),
+      include_group_treatment_in_model = isTRUE(config$include_group_treatment_in_model),
+      alpha = 2 * alpha
+    )
+  )
 }

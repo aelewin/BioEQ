@@ -412,14 +412,19 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             pk_data_source, nrow(pk_data), ncol(pk_data)), "DEBUG")
 
           # Setup cumulative analysis data using the new approach
+          # BE limits / CI level / ANOVA options from Analysis Setup
+          setup_def <- setup_be_defaults(config, selected_params[1])
           cumulative_setup <- generate_cumulative_be_plots(
             data = pk_data,
             parameters = selected_params,
             anova_method = anova_method,
-            be_limits = c(0.8, 1.25),
+            be_limits = c(setup_def$lower, setup_def$upper) / 100,
             interactive = TRUE,
             study_design = study_design
           )
+          cumulative_setup$config     <- config
+          cumulative_setup$anova_args <- setup_def$anova_args
+          cumulative_setup$ci_level   <- setup_def$ci_level
 
           plot_objects$cumulative_be <- cumulative_setup
         } else {
@@ -846,7 +851,8 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       div(class = "plot-card",
         div(class = "plot-card-body",
           div(class = "mb-3",
-            p("Progressive bioequivalence evaluation as subjects are added sequentially to the analysis. Blue line shows point estimates, black lines show 90% confidence intervals.",
+            p(sprintf("Progressive bioequivalence evaluation as subjects are added sequentially to the analysis. Blue line shows point estimates, black lines show %s%% confidence intervals.",
+                      format(round(plot_data$ci_level %||% 90, 2))),
               style = "color: var(--neutral-600); font-size: 14px; margin-bottom: 15px;")
           ),
           
@@ -877,6 +883,20 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                 actionButton(ns("run_cumulative_analysis"), "Update Plot", 
                             class = "btn btn-primary", icon = icon("sync-alt"))
               )
+            )
+          ),
+          div(class = "row mb-3",
+            column(4,
+              h6("BE Lower Limit (%)", style = "color: var(--navy-primary); font-weight: 600; margin-bottom: 10px;"),
+              numericInput(ns("cumulative_be_lower"), label = NULL,
+                           value = (plot_data$be_limits[1] %||% 0.8) * 100,
+                           min = 1, max = 100, step = 0.01, width = "100%")
+            ),
+            column(4,
+              h6("BE Upper Limit (%)", style = "color: var(--navy-primary); font-weight: 600; margin-bottom: 10px;"),
+              numericInput(ns("cumulative_be_upper"), label = NULL,
+                           value = (plot_data$be_limits[2] %||% 1.25) * 100,
+                           min = 100, max = 1000, step = 0.01, width = "100%")
             )
           ),
           
@@ -995,12 +1015,15 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         
         tryCatch({
           # Perform progressive analysis with default settings
+          default_def <- setup_be_defaults(cumulative_setup$config, default_param)
+          default_limits <- c(default_def$lower, default_def$upper) / 100
           progressive_results <- perform_progressive_be_analysis(
             data = cumulative_setup$analysis_data,
             parameter = default_param,
             subject_order = default_order,
             anova_method = cumulative_setup$anova_method,
-            be_limits = cumulative_setup$be_limits
+            be_limits = default_limits,
+            anova_args = cumulative_setup$anova_args %||% list()
           )
           
           if (!is.null(progressive_results) && nrow(progressive_results) > 0) {
@@ -1008,8 +1031,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             cumulative_plot <- create_cumulative_plot(
               cumulative_data = progressive_results,
               parameter = default_param,
-              be_limits = cumulative_setup$be_limits,
-              interactive = TRUE
+              be_limits = default_limits,
+              interactive = TRUE,
+              ci_level = cumulative_setup$ci_level %||% 90
             )
             
             # Update plot output
@@ -1079,6 +1103,15 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       })
     }
     
+    # Cumulative BE limits default to the Analysis Setup values for the parameter
+    observeEvent(input$cumulative_parameter, {
+      cs <- plot_values$plot_objects$cumulative_be
+      req(cs, is.null(cs$error))
+      d <- setup_be_defaults(cs$config, input$cumulative_parameter)
+      updateNumericInput(session, "cumulative_be_lower", value = d$lower)
+      updateNumericInput(session, "cumulative_be_upper", value = d$upper)
+    })
+
     # Handle cumulative BE analysis run
     observeEvent(input$run_cumulative_analysis, {
       req(input$cumulative_parameter, input$subject_order_type)
@@ -1124,12 +1157,20 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                          input$cumulative_parameter, paste(subject_order, collapse = ", ")), "DEBUG")
 
         # Perform progressive analysis
+        run_def <- setup_be_defaults(cumulative_setup$config, input$cumulative_parameter)
+        run_lo <- input$cumulative_be_lower
+        run_hi <- input$cumulative_be_upper
+        if (!isTRUE(is.finite(run_lo) && is.finite(run_hi) && run_lo > 0 && run_hi > run_lo)) {
+          run_lo <- run_def$lower; run_hi <- run_def$upper
+        }
+        run_limits <- c(run_lo, run_hi) / 100
         progressive_results <- perform_progressive_be_analysis(
           data = cumulative_setup$analysis_data,
           parameter = input$cumulative_parameter,
           subject_order = subject_order,
           anova_method = cumulative_setup$anova_method,
-          be_limits = cumulative_setup$be_limits
+          be_limits = run_limits,
+          anova_args = cumulative_setup$anova_args %||% list()
         )
         
         if (!is.null(progressive_results) && nrow(progressive_results) > 0) {
@@ -1137,8 +1178,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
           cumulative_plot <- create_cumulative_plot(
             cumulative_data = progressive_results,
             parameter = input$cumulative_parameter,
-            be_limits = cumulative_setup$be_limits,
-            interactive = TRUE
+            be_limits = run_limits,
+            interactive = TRUE,
+            ci_level = cumulative_setup$ci_level %||% 90
           )
           
           # Update plot output

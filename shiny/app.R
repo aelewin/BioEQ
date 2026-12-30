@@ -1128,6 +1128,7 @@ server <- function(input, output, session) {
     nca_results = NULL,
     anova_results = NULL,
     be_results = NULL,
+    be_inputs = NULL,
     analysis_config = NULL,
     data_type = NULL,
     data_summary = NULL,
@@ -1242,7 +1243,8 @@ server <- function(input, output, session) {
 
   # Initialize anomaly detection module (uses uploaded data when available)
   anomaly_detection_server("anomaly_detection",
-                            uploaded_data = reactive(values$uploaded_data))
+                            uploaded_data = reactive(values$uploaded_data),
+                            be_inputs = reactive(values$be_inputs))
 
   # Initialize randomization module (autofills from sample_size if available)
   randomization_server("randomization",

@@ -1,98 +1,30 @@
 # Anomaly Detection Server Module
-# Backs the anomaly_detection_ui module. Pulls the currently-uploaded BE
-# dataset (via shared reactive) or accepts a separate upload, runs the pairwise
-# / multivariate / distribution-check analyses, and renders results.
+# Backs the anomaly_detection_ui module. Available once the BE analysis has
+# been run: pairwise screens use the uploaded (mapped) concentration-time data;
+# trend and subgroup BE use the PK data and settings of that BE run.
 
-anomaly_detection_server <- function(id, uploaded_data) {
+anomaly_detection_server <- function(id, uploaded_data, be_inputs) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    # On startup, default to "Upload dataset" if no shared dataset is loaded.
-    observe({
-      d <- tryCatch(uploaded_data(), error = function(e) NULL)
-      if (is.null(d) || (is.data.frame(d) && nrow(d) == 0)) {
-        updateRadioButtons(session, "data_source", selected = "upload")
-      }
-    })
+    # =========================================================================
+    # Gate: module opens only after a BE analysis has been run
+    # =========================================================================
+
+    output$ad_ready <- reactive(!is.null(be_inputs()))
+    outputOptions(output, "ad_ready", suspendWhenHidden = FALSE)
 
     # =========================================================================
     # Reactive data plumbing
     # =========================================================================
 
-    # Locally uploaded data (used only when data_source == "upload").
-    # Column names are matched case-insensitively against the same aliases the
-    # main Data Upload module auto-detects (exact matches only).
-    AD_COL_ALIASES <- list(
-      Subject       = c("subject", "subj", "id", "subjid", "subject_id", "patientid", "patient", "vol", "volunteer"),
-      Treatment     = c("treatment", "treat", "tmt", "trt", "formulation", "form", "drug", "product", "regimen"),
-      Period        = c("period", "per", "phase", "visit"),
-      Sequence      = c("sequence", "seq", "period_sequence"),
-      Time          = c("time", "timepoint", "hour", "hours", "hr", "sampling_time"),
-      Concentration = c("concentration", "conc", "result", "value", "plasma_conc", "serum_conc")
-    )
-    TR_LABELS <- c("T", "R", "Test", "Reference", "test", "reference")
-
-    local_raw <- reactive({
-      req(input$data_source == "upload", input$ad_file)
-      f <- input$ad_file
-      ext <- tolower(tools::file_ext(f$name))
-      d <- tryCatch({
-        if (ext %in% c("csv", "txt")) readr::read_csv(f$datapath, show_col_types = FALSE)
-        else if (ext == "tsv")        readr::read_tsv(f$datapath, show_col_types = FALSE)
-        else if (ext %in% c("xls", "xlsx")) readxl::read_excel(f$datapath)
-        else                          read.csv(f$datapath, stringsAsFactors = FALSE)
-      }, error = function(e) {
-        showNotification(paste("File read failed:", e$message), type = "error")
-        NULL
-      })
-      req(d)
-      d <- as.data.frame(d)
-      low <- tolower(trimws(names(d)))
-      for (std in names(AD_COL_ALIASES)) {
-        if (std %in% names(d)) next
-        hit <- which(low %in% AD_COL_ALIASES[[std]])
-        if (length(hit) > 0) names(d)[hit[1]] <- std
-      }
-      d
-    })
-
-    # Treatment values that are not already coded T/R need a Test/Reference designation
-    local_trt_levels <- reactive({
-      d <- local_raw()
-      if (!"Treatment" %in% names(d)) return(character(0))
-      lv <- sort(unique(as.character(stats::na.omit(d$Treatment))))
-      if (all(lv %in% TR_LABELS)) character(0) else lv
-    })
-
-    output$trt_designation_ui <- renderUI({
-      lv <- tryCatch(local_trt_levels(), error = function(e) character(0))
-      if (length(lv) < 2) return(NULL)
-      fluidRow(
-        column(6, selectInput(ns("ad_test_trt"), "Test product", choices = lv, selected = lv[1])),
-        column(6, selectInput(ns("ad_ref_trt"), "Reference product", choices = lv, selected = lv[2]))
-      )
-    })
-
-    local_data <- reactive({
-      d  <- local_raw()
-      lv <- local_trt_levels()
-      if (length(lv) >= 2) {
-        tst <- input$ad_test_trt %||% lv[1]
-        ref <- input$ad_ref_trt  %||% lv[2]
-        validate(need(tst != ref, "Test and Reference products must differ."))
-        trt <- as.character(d$Treatment)
-        d$Treatment <- ifelse(trt == tst, "T", ifelse(trt == ref, "R", trt))
-      }
-      d
-    })
-
-    # Selected source data (long format)
+    # Concentration-time data as uploaded and mapped (T/R coded)
     source_data <- reactive({
-      d <- if (input$data_source == "upload") local_data() else uploaded_data()
-      validate(need(!is.null(d) && nrow(d) > 0,
-                    "No dataset available. Upload data or load a BE dataset first."))
+      req(be_inputs())
+      d <- uploaded_data()
+      validate(need(!is.null(d) && nrow(d) > 0, "No dataset available."))
       validate(need(all(c("Subject", "Time", "Concentration") %in% names(d)),
-                    "Dataset must contain Subject, Time, Concentration columns for anomaly detection."))
+                    "Pairwise comparison requires concentration-time data."))
       as.data.frame(d)
     })
 
@@ -117,10 +49,10 @@ anomaly_detection_server <- function(id, uploaded_data) {
     # =========================================================================
 
     output$data_status <- renderUI({
-      d <- tryCatch(source_data(), error = function(e) NULL)
-      if (is.null(d)) {
+      d <- tryCatch(source_data(), error = function(e) conditionMessage(e))
+      if (is.character(d)) {
         return(div(class = "alert alert-warning",
-                   icon("circle-exclamation"), " No dataset loaded."))
+                   icon("circle-exclamation"), " ", d))
       }
       div(class = "alert alert-success",
           icon("circle-check"), strong(" Dataset ready."),
@@ -307,58 +239,83 @@ anomaly_detection_server <- function(id, uploaded_data) {
     # Tab: Trend Analysis (cumulative BE evolution)
     # =========================================================================
 
-    # Compute per-subject-per-period PK parameter table from conc-time data.
-    # Returns a long-format frame with columns: subject, treatment, period,
-    # Cmax, AUC0t.
-    trend_pk_table <- reactive({
-      d <- filtered_data()
-      validate(need("Treatment" %in% names(d),
-                    "Trend analysis requires a Treatment column (Test/Reference)."))
-      grp_cols <- c("Subject", "Treatment")
-      if ("Period" %in% names(d)) grp_cols <- c(grp_cols, "Period")
-      if ("Sequence" %in% names(d)) grp_cols <- c(grp_cols, "Sequence")
-
-      d <- d[!is.na(d$Concentration) & !is.na(d$Time), , drop = FALSE]
-
-      pk <- d |>
-        dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols))) |>
-        dplyr::arrange(Time, .by_group = TRUE) |>
-        dplyr::summarise(
-          Cmax  = max(Concentration, na.rm = TRUE),
-          AUC0t = {
-            t <- Time; c <- Concentration
-            ok <- is.finite(t) & is.finite(c)
-            t <- t[ok]; c <- c[ok]
-            if (length(t) < 2) NA_real_
-            else sum(diff(t) * (head(c, -1) + tail(c, -1)) / 2)
-          },
-          .groups = "drop"
-        ) |>
-        as.data.frame()
-
-      pk$Cmax[!is.finite(pk$Cmax)]   <- NA_real_
-      pk$AUC0t[!is.finite(pk$AUC0t)] <- NA_real_
-
-      # Standardise treatment labels for downstream cumulative function
-      pk$Treatment <- ifelse(pk$Treatment %in% c("T", "Test", "test"),  "Test",
-                      ifelse(pk$Treatment %in% c("R", "Reference", "reference"),
-                             "Reference", as.character(pk$Treatment)))
-      # Standard column names expected by prepare_cumulative_data
-      names(pk)[names(pk) == "Subject"]   <- "subject"
-      names(pk)[names(pk) == "Treatment"] <- "treatment"
-      if ("Period" %in% names(pk))
-        names(pk)[names(pk) == "Period"] <- "period"
-      if ("Sequence" %in% names(pk))
-        names(pk)[names(pk) == "Sequence"] <- "sequence"
+    # PK table of the BE run (after the run's exclusions / missing-data
+    # handling), columns lower-cased for the cumulative BE functions.
+    be_pk <- reactive({
+      bi <- be_inputs()
+      req(bi)
+      validate(need(!identical(bi$design, "parallel"),
+                    "Cumulative/subgroup BE is not available for parallel designs."))
+      pk <- prepare_cumulative_data(as.data.frame(bi$data))
+      validate(need(!is.null(pk) && nrow(pk) > 0, "No PK data from the BE analysis."))
       pk
+    })
+
+    # PK parameters analysed in the BE run (log-ratio parameters only)
+    be_param_choices <- reactive({
+      bi <- be_inputs()
+      req(bi)
+      sel <- bi$config$selected_pk_params %||% c("Cmax", "AUC0t", "AUC0inf")
+      ch <- setdiff(intersect(sel, names(bi$data)), "Tmax")
+      if (length(ch) == 0) ch <- intersect(c("Cmax", "AUC0t", "AUC0inf"), names(bi$data))
+      ch
+    })
+
+    output$trend_param_ui <- renderUI({
+      ch <- be_param_choices()
+      selectInput(ns("trend_parameter"), "PK parameter", choices = ch, selected = ch[1])
+    })
+    output$sg_param_ui <- renderUI({
+      ch <- be_param_choices()
+      selectInput(ns("sg_parameter"), "PK parameter", choices = ch, selected = ch[1])
+    })
+
+    # Read-only summary of the Analysis Setup settings used
+    setup_summary_ui <- function(param) {
+      bi <- be_inputs()
+      req(bi)
+      cfg <- bi$config
+      d <- setup_be_defaults(cfg, param)
+      model_lbl <- switch(d$anova_method,
+                          fixed = "Fixed effects", nlme = "Mixed (nlme)",
+                          satterthwaite = "Mixed (Satterthwaite)", d$anova_method)
+      grp <- if (isTRUE(cfg$include_group)) {
+        if (isTRUE(cfg$include_group_treatment_in_model)) "Group + Group\u00d7Treatment" else "Group"
+      } else "None"
+      tags$div(style = "font-size: 12px; color: #4a5568; margin-bottom: 8px;",
+               strong("Analysis Setup: "),
+               sprintf("ABE \u00b7 %s \u00b7 Group term: %s \u00b7 %s%% CI",
+                       model_lbl, grp, format(round(d$ci_level, 2))))
+    }
+    output$trend_setup_ui <- renderUI(setup_summary_ui(input$trend_parameter %||% "Cmax"))
+    output$sg_setup_ui    <- renderUI(setup_summary_ui(input$sg_parameter %||% "Cmax"))
+
+    # Limits default to the Setup values for the selected parameter (editable)
+    observeEvent(list(be_inputs(), input$trend_parameter), {
+      req(be_inputs())
+      d <- setup_be_defaults(be_inputs()$config, input$trend_parameter %||% "Cmax")
+      updateNumericInput(session, "trend_be_lower", value = d$lower)
+      updateNumericInput(session, "trend_be_upper", value = d$upper)
+    })
+    observeEvent(list(be_inputs(), input$sg_parameter), {
+      req(be_inputs())
+      d <- setup_be_defaults(be_inputs()$config, input$sg_parameter %||% "Cmax")
+      updateNumericInput(session, "sg_be_lower", value = d$lower)
+      updateNumericInput(session, "sg_be_upper", value = d$upper)
     })
 
     # Computed automatically whenever the data or settings change
     trend_results <- reactive({
-      pk <- trend_pk_table()
-      param <- input$trend_parameter %||% "Cmax"
-      validate(need(param %in% names(pk),
-                    sprintf("Parameter %s could not be computed from the data.", param)))
+      pk <- be_pk()
+      req(input$trend_parameter)
+      param <- input$trend_parameter
+      validate(need(param %in% names(pk) || paste0("ln", param) %in% names(pk),
+                    sprintf("Parameter %s is not in the BE data.", param)))
+      d <- setup_be_defaults(be_inputs()$config, param)
+      be_lo <- input$trend_be_lower
+      be_hi <- input$trend_be_upper
+      validate(need(is.numeric(be_lo) && is.numeric(be_hi) && !is.na(be_lo) && !is.na(be_hi) &&
+                      be_lo > 0 && be_hi > be_lo, "Enter valid BE limits."))
 
       subjects <- sort(unique(pk$subject))
       order_mode <- input$trend_order_mode %||% "id"
@@ -367,11 +324,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
         "custom" = {
           raw <- strsplit(input$trend_custom_order %||% "", "[,\\s]+")[[1]]
           raw <- trimws(raw); raw <- raw[nzchar(raw)]
-          # Try to coerce to numeric if subjects are numeric
-          if (is.numeric(subjects) || all(grepl("^-?\\d+$", as.character(subjects)))) {
-            raw_num <- suppressWarnings(as.numeric(raw))
-            raw <- raw_num
-          }
+          if (is.numeric(subjects)) raw <- suppressWarnings(as.numeric(raw))
           keep <- raw[raw %in% subjects]
           if (length(keep) < 2) subjects else keep
         },
@@ -379,15 +332,14 @@ anomaly_detection_server <- function(id, uploaded_data) {
       )
 
       withProgress(message = "Running cumulative BE analysis...", value = 0.1, {
-        be_lo <- (input$trend_be_lower %||% 80) / 100
-        be_hi <- (input$trend_be_upper %||% 125) / 100
         prog <- tryCatch(
           perform_progressive_be_analysis(
             data = pk,
             parameter = param,
             subject_order = ordered,
-            anova_method = "fixed",
-            be_limits = c(be_lo, be_hi)
+            anova_method = d$anova_method,
+            be_limits = c(be_lo, be_hi) / 100,
+            anova_args = d$anova_args
           ),
           error = function(e) {
             showNotification(paste("Cumulative analysis failed:", e$message),
@@ -396,12 +348,19 @@ anomaly_detection_server <- function(id, uploaded_data) {
           }
         )
         list(progress = prog, parameter = param,
-             be_limits = c(be_lo * 100, be_hi * 100),
+             be_limits = c(be_lo, be_hi), ci_level = d$ci_level,
              order = ordered)
       })
     })
 
     trend_results_d <- debounce(trend_results, 600)
+
+    output$trend_caption <- renderUI({
+      req(be_inputs())
+      ci <- setup_be_defaults(be_inputs()$config, input$trend_parameter %||% "Cmax")$ci_level
+      helpText(sprintf("Blue line: cumulative point estimate. Black lines: %s%% CI. Red dashed: BE limits.",
+                       format(round(ci, 2))))
+    })
 
     output$trend_plot <- plotly::renderPlotly({
       tr <- trend_results_d()
@@ -412,7 +371,8 @@ anomaly_detection_server <- function(id, uploaded_data) {
         cumulative_data = tr$progress,
         parameter = tr$parameter,
         be_limits = tr$be_limits / 100,
-        interactive = TRUE
+        interactive = TRUE,
+        ci_level = tr$ci_level
       )
       plotly::ggplotly(p)
     })
@@ -423,8 +383,8 @@ anomaly_detection_server <- function(id, uploaded_data) {
 
     # Dynamic UI: subject multi-select for exclusion mode
     output$sg_exclude_ui <- renderUI({
-      pk <- tryCatch(trend_pk_table(), error = function(e) NULL)
-      if (is.null(pk)) return(helpText("Load data first."))
+      pk <- tryCatch(be_pk(), error = function(e) conditionMessage(e))
+      if (is.character(pk)) return(helpText(pk))
       subjects <- sort(unique(pk$subject))
       selectizeInput(ns("sg_exclude_subjects"),
                      "Subjects to exclude",
@@ -437,7 +397,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
     # Dynamic UI: one text input per subgroup
     output$sg_groups_ui <- renderUI({
       n   <- max(1L, min(6L, as.integer(input$sg_n_groups %||% 2L)))
-      pk  <- tryCatch(trend_pk_table(), error = function(e) NULL)
+      pk  <- tryCatch(be_pk(), error = function(e) NULL)
       hint <- if (!is.null(pk)) paste(sort(unique(pk$subject)), collapse = ", ") else ""
       lapply(seq_len(n), function(i) {
         textInput(ns(paste0("sg_subjects_", i)),
@@ -468,15 +428,16 @@ anomaly_detection_server <- function(id, uploaded_data) {
     }
 
     observeEvent(input$run_subgroup_abe, {
-      pk <- tryCatch(trend_pk_table(), error = function(e) {
+      pk <- tryCatch(be_pk(), error = function(e) {
         showNotification(paste("Data error:", e$message), type = "error")
         NULL
       })
       req(pk)
 
       param    <- input$sg_parameter %||% "Cmax"
-      sg_lo    <- (input$sg_be_lower %||% 80)  / 100
-      sg_hi    <- (input$sg_be_upper %||% 125) / 100
+      sg_def   <- setup_be_defaults(be_inputs()$config, param)
+      sg_lo    <- (input$sg_be_lower %||% sg_def$lower) / 100
+      sg_hi    <- (input$sg_be_upper %||% sg_def$upper) / 100
       log_param <- paste0("ln", param)
 
       if (!log_param %in% names(pk)) {
@@ -512,7 +473,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
             PE_pct     = NA_real_,
             CI_lower   = NA_real_,
             CI_upper   = NA_real_,
-            BE_limits  = sprintf("[%.0f%%, %.0f%%]", sg_lo * 100, sg_hi * 100),
+            BE_limits  = sprintf("[%.2f%%, %.2f%%]", sg_lo * 100, sg_hi * 100),
             Pass       = NA_character_,
             stringsAsFactors = FALSE
           )
@@ -524,7 +485,9 @@ anomaly_detection_server <- function(id, uploaded_data) {
 
           subset_pk <- pk[pk$subject %in% spec$subjects, , drop = FALSE]
           res <- tryCatch(
-            perform_subset_be_analysis(subset_pk, log_param, anova_method = "fixed"),
+            perform_subset_be_analysis(subset_pk, log_param,
+                                       anova_method = sg_def$anova_method,
+                                       anova_args = sg_def$anova_args),
             error = function(e) NULL
           )
 

@@ -14,6 +14,17 @@ anomaly_detection_ui <- function(id) {
         style = "margin: 4px 0 0 0; font-size: 13px; color: #e2e8f0;")
     ),
 
+    conditionalPanel(
+      condition = sprintf("!output['%s']", ns("ad_ready")),
+      fluidRow(
+        box(width = 12, status = "warning", solidHeader = FALSE,
+            div(style = "padding: 18px; text-align: center; font-size: 15px; color: #4a5568;",
+                icon("circle-info"), " Upload Data and configure BE evaluation"))
+      )
+    ),
+
+    conditionalPanel(
+      condition = sprintf("output['%s']", ns("ad_ready")),
     tabsetPanel(
       id = ns("ad_tabs"), type = "tabs",
 
@@ -27,23 +38,6 @@ anomaly_detection_ui <- function(id) {
           box(
             title = NULL, status = "primary", solidHeader = FALSE,
             width = 12,
-            radioButtons(
-              ns("data_source"),
-              label = NULL,
-              choices = list(
-                "Use currently uploaded dataset" = "shared",
-                "Upload dataset" = "upload"
-              ),
-              selected = "shared"
-            ),
-            conditionalPanel(
-              condition = sprintf("input['%s'] == 'upload'", ns("data_source")),
-              fileInput(ns("ad_file"), "Concentration-time file",
-                        accept = c(".csv", ".tsv", ".txt", ".xlsx", ".xls")),
-              uiOutput(ns("trt_designation_ui")),
-              helpText("Required columns: Subject, Time, Concentration. ",
-                       "Optional: Treatment, Period, Sequence.")
-            ),
             checkboxInput(ns("exclude_blq"),
                           "Exclude 0 points from analysis",
                           value = TRUE),
@@ -152,8 +146,8 @@ anomaly_detection_ui <- function(id) {
           box(
             title = "Cumulative BE Evolution", status = "primary",
             solidHeader = TRUE, width = 4,
-            selectInput(ns("trend_parameter"), "PK parameter",
-                        choices = c("Cmax", "AUC0t"), selected = "Cmax"),
+            uiOutput(ns("trend_setup_ui")),
+            uiOutput(ns("trend_param_ui")),
             radioButtons(ns("trend_order_mode"), "Subject ordering",
                          choices = list(
                            "Subject ID (ascending)" = "id",
@@ -167,16 +161,16 @@ anomaly_detection_ui <- function(id) {
                         value = "",
                         placeholder = "e.g. 1, 5, 3, 2, 8...")
             ),
-            sliderInput(ns("trend_be_lower"), "BE lower limit (%)",
-                        min = 70, max = 90, value = 80, step = 1),
-            sliderInput(ns("trend_be_upper"), "BE upper limit (%)",
-                        min = 110, max = 143, value = 125, step = 1)
+            numericInput(ns("trend_be_lower"), "BE lower limit (%)",
+                         value = 80, min = 1, max = 100, step = 0.01),
+            numericInput(ns("trend_be_upper"), "BE upper limit (%)",
+                         value = 125, min = 100, max = 1000, step = 0.01)
           ),
           box(
             title = "Cumulative T/R Ratio Plot", status = "info",
             solidHeader = TRUE, width = 8,
             plotly::plotlyOutput(ns("trend_plot"), height = "500px"),
-            helpText("Blue line: cumulative point estimate. Black lines: 90% CI. Red dashed: BE limits.")
+            uiOutput(ns("trend_caption"))
           )
         ),
 
@@ -207,12 +201,12 @@ anomaly_detection_ui <- function(id) {
                   uiOutput(ns("sg_groups_ui"))
                 ),
                 hr(),
-                selectInput(ns("sg_parameter"), "PK parameter",
-                            choices = c("Cmax", "AUC0t"), selected = "Cmax"),
-                sliderInput(ns("sg_be_lower"), "BE lower limit (%)",
-                            min = 70, max = 90, value = 80, step = 1),
-                sliderInput(ns("sg_be_upper"), "BE upper limit (%)",
-                            min = 110, max = 143, value = 125, step = 1),
+                uiOutput(ns("sg_setup_ui")),
+                uiOutput(ns("sg_param_ui")),
+                numericInput(ns("sg_be_lower"), "BE lower limit (%)",
+                             value = 80, min = 1, max = 100, step = 0.01),
+                numericInput(ns("sg_be_upper"), "BE upper limit (%)",
+                             value = 125, min = 100, max = 1000, step = 0.01),
                 actionButton(ns("run_subgroup_abe"), "Run ABE",
                              icon = icon("play"), class = "btn-primary btn-block")
               ),
@@ -264,6 +258,7 @@ anomaly_detection_ui <- function(id) {
           )
         )
       )
+    )
     )
   )
 }

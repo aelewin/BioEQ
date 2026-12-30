@@ -1378,6 +1378,11 @@ observeEvent(input$run_analysis, {
       # Store the real BE analysis results and merge ANOVA results
       values$be_results <- be_analysis_result
 
+      # Inputs of this BE run, reused by Anomaly Detection (cumulative /
+      # subgroup BE on subject subsets with the same data and settings)
+      values$be_inputs <- list(data = be_data, design = study_design,
+                               params = valid_params, config = analysis_config)
+
       # Parameters the parallel model could not analyse (e.g. Group x Treatment
       # in the model with a group missing one treatment)
       if (length(be_analysis_result$parameter_errors) > 0) {
@@ -1472,6 +1477,7 @@ observeEvent(input$run_analysis, {
       
       # Mark analysis as incomplete
       values$analysis_complete <- FALSE
+      values$be_inputs <- NULL
       
       showNotification(
         paste("BE Analysis Error:", e$message), 
@@ -1506,6 +1512,7 @@ observeEvent(input$run_analysis, {
     # Store minimal error results
     values$analysis_complete <- FALSE
     values$anova_results <- list(error = error_message)
+    values$be_inputs <- NULL
     values$be_results <- list(error = error_message)
     
     return()

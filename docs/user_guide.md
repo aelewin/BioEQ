@@ -301,6 +301,9 @@ to read a validation run's PASS/FAIL output.
 **No existing content** —
 
 ### 10.1 Data Selection
+Scope: the module opens after the BE analysis has been run (until then it shows "Upload Data and
+configure BE evaluation"). Pairwise screens use the uploaded, mapped concentration-time data as
+reported; there is no separate upload in the module.
 ### 10.2 Pairwise Comparison
 Scope: the four comparison types (Duplicate, Dilution, Over-spike, Reordered samples), each
 ranked on its own score using concentrations as reported: Duplicate = profile similarity
@@ -309,6 +312,9 @@ Over-spike = per-sample ratio P2 / P1 (factor, ratio variation CV, min / max % c
 Reordered samples = results matched lowest to lowest regardless of time (matched vs in-order
 mean % difference, samples moved). Scores are diagnostic only, not proof of fabrication.
 ### 10.3 Trend Analysis
+Scope: cumulative and subgroup / exclusion BE use the PK data of the BE run and ABE with the
+Analysis Setup ANOVA model, Group options and alpha (CI level). BE limits default to the Setup
+limits for the selected parameter and can be edited (e.g. to enter expanded limits).
 ### 10.4 ISPR Comparison
 Note: this tab is a documented "Coming Soon" stub in the live UI — say so plainly rather than
 describing unbuilt functionality as if it works.
