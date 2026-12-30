@@ -73,7 +73,7 @@ Built-in black-box validation engine that benchmarks BioEQ results against 59 em
 ![Validation Module Screenshot](docs/images/image-3.png)
 
 ### Anomaly Detection
-Automated tools for flagging anomalous concentration-time profiles, outlier NCA parameters, and subject-level data quality issues. Includes pairwise profile comparison, trend analysis, and distributional checks. Data can be uploaded directly within the module without needing to run a full analysis.
+Automated tools for flagging anomalous concentration-time profiles, outlier NCA parameters, and subject-level data quality issues. Includes pairwise profile comparison (duplicate, dilution, over-spike, reordered samples) and trend analysis. Data can be uploaded directly within the module without needing to run a full analysis.
 
 ![Anomaly Dectection Module Screenshot](docs/images/image-5.png)
 

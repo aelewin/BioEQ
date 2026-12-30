@@ -232,7 +232,7 @@ ui <- dashboardPage(
   dashboardHeader(
     title = span(
       icon("prescription-bottle", style = "margin-right: 8px;"),
-      "BioEQ Analysis Platform"
+      "BioEQ"
     ),
     titleWidth = 280
   ),
@@ -241,9 +241,8 @@ ui <- dashboardPage(
   dashboardSidebar(
     width = 280,
     div(
-      style = "text-align: center; padding: 25px 15px 15px 15px; border-bottom: 2px solid rgba(255,255,255,0.1);",
-      h3("BioEQ", style = "color: white; margin: 8px 0; font-weight: 700; letter-spacing: 1px;"),
-      p("Bioequivalence Analysis Platform", 
+      style = "text-align: center; padding: 15px 15px 12px 15px; border-bottom: 2px solid rgba(255,255,255,0.1);",
+      p("Bioequivalence Analysis Platform",
         style = "color: #e2e8f0; font-size: 13px; margin: 0; font-weight: 500;")
     ),
     sidebarMenu(
