@@ -514,6 +514,33 @@ plot_concentration_time_static <- function(data, log_scale = FALSE, individual =
   return(p)
 }
 
+#' Nice tick positions for a natural-log-transformed Plotly axis
+#'
+#' Plotly's built-in axis type="log" is base-10 and cannot be switched to
+#' natural log, so a true natural-log axis has to be built by hand: the data
+#' is transformed with log() and plotted on a linear axis, with tick marks
+#' placed at ln(nice round concentration values) and labeled with those
+#' original values. Candidate ticks follow the usual 1/2/5 x 10^k spacing.
+#'
+#' @param pos_vals Numeric vector of positive (>0) concentration values.
+#' @return list(tickvals, ticktext) for a plotly yaxis.
+.nice_log_axis_ticks <- function(pos_vals) {
+  pos_vals <- pos_vals[!is.na(pos_vals) & pos_vals > 0]
+  if (length(pos_vals) == 0) {
+    return(list(tickvals = numeric(0), ticktext = character(0)))
+  }
+  rng <- range(pos_vals)
+  lo_exp <- floor(log10(rng[1]))
+  hi_exp <- ceiling(log10(rng[2]))
+  candidates <- sort(unique(as.vector(outer(c(1, 2, 5), 10^(lo_exp:hi_exp)))))
+  candidates <- candidates[candidates >= rng[1] / 10 & candidates <= rng[2] * 10]
+  if (length(candidates) == 0) candidates <- signif(rng, 2)
+  list(
+    tickvals = log(candidates),
+    ticktext = formatC(candidates, format = "fg", digits = 4, big.mark = ",")
+  )
+}
+
 #' Plot concentration-time profile (interactive plotly version)
 #'
 #' @param data Data frame with Time, Concentration, Subject, and Treatment columns
@@ -528,6 +555,14 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
   # Does data have per-replicate period labels (T1/T2/R1/R2)?
   has_tp <- "TreatmentPeriod" %in% names(data) && !all(is.na(data$TreatmentPeriod))
 
+  # Plotly's axis type="log" is base-10 and errors/blanks out on a y=0 point
+  # (log10(0) = -Inf). For a genuine natural-log axis we transform the data
+  # ourselves with ln() and lay it out on a linear axis with hand-placed
+  # tick labels instead - see the yaxis block below. Non-positive
+  # concentrations (predose/BLQ = 0) become NA, which Plotly renders as a
+  # gap in the line rather than an error - the intended "cut off" behavior.
+  to_log <- function(y) ifelse(!is.na(y) & y > 0, log(y), NA_real_)
+
   # Start with empty plotly object
   p <- plot_ly()
 
@@ -536,6 +571,7 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
       # Replicate design: one trace per (subject, TreatmentPeriod), colored distinctly
       all_subs <- unique(data$Subject)
       all_tps  <- sort(unique(data$TreatmentPeriod[!is.na(data$TreatmentPeriod)]))
+      legend_shown_tp <- character(0)
 
       for (subj in all_subs) {
         for (tp in all_tps) {
@@ -546,22 +582,25 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
           if (nrow(subj_data) > 0) {
             color_val <- unname(BIOEQ_COLORS[tp])
             if (is.na(color_val)) color_val <- "#888888"
+            show_this <- !(tp %in% legend_shown_tp)
+            if (show_this) legend_shown_tp <- c(legend_shown_tp, tp)
 
             p <- p %>% add_trace(
               x = subj_data$Time,
-              y = subj_data$Concentration,
+              y = if (log_scale) to_log(subj_data$Concentration) else subj_data$Concentration,
               type = "scatter", mode = "lines+markers",
               line   = list(color = color_val, width = 1),
               marker = list(color = color_val, size  = 4),
               opacity = 0.4,
               name = tp,
               legendgroup = tp,
-              showlegend = (subj == all_subs[1]),
+              showlegend = show_this,
+              customdata = subj_data$Concentration,
               hovertemplate = paste0(
                 "<b>Subject:</b> ", subj, "<br>",
                 "<b>Period:</b> ",  tp, "<br>",
                 "<b>Time:</b> %{x}<br>",
-                "<b>Concentration:</b> %{y}<br>",
+                "<b>Concentration:</b> %{customdata}<br>",
                 "<extra></extra>"
               )
             )
@@ -569,29 +608,39 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
         }
       }
     } else {
-      # 2x2x2: original Treatment-based coloring
+      # 2x2x2 / parallel: original Treatment-based coloring. The legend
+      # should show one entry per treatment group ("Test"/"Reference"), not
+      # per subject - track which forms have been shown yet rather than
+      # keying off "the first subject in the whole dataset", which silently
+      # drops the legend entry for a treatment group whose first subject
+      # (in Subject order) doesn't happen to include that treatment - always
+      # true for a parallel design, where each subject has only one arm.
+      legend_shown <- character(0)
       for (subj in unique(data$Subject)) {
         for (form in unique(data$Treatment)) {
           subj_data <- data[data$Subject == subj & data$Treatment == form, ]
           if (nrow(subj_data) > 0) {
             color_val <- unname(BIOEQ_COLORS[form])
             if (is.na(color_val)) color_val <- "#1F78B4"
+            show_this <- !(form %in% legend_shown)
+            if (show_this) legend_shown <- c(legend_shown, form)
 
             p <- p %>% add_trace(
               x = subj_data$Time,
-              y = subj_data$Concentration,
+              y = if (log_scale) to_log(subj_data$Concentration) else subj_data$Concentration,
               type = "scatter", mode = "lines+markers",
               line   = list(color = color_val, width = 1),
               marker = list(color = color_val, size  = 4),
               opacity = 0.4,
-              name = paste(form, "- Subject", subj),
+              name = form,
               legendgroup = form,
-              showlegend = (subj == unique(data$Subject)[1]),
+              showlegend = show_this,
+              customdata = subj_data$Concentration,
               hovertemplate = paste0(
                 "<b>Subject:</b> ", subj, "<br>",
                 "<b>Treatment:</b> ", form, "<br>",
                 "<b>Time:</b> %{x}<br>",
-                "<b>Concentration:</b> %{y}<br>",
+                "<b>Concentration:</b> %{customdata}<br>",
                 "<extra></extra>"
               )
             )
@@ -625,16 +674,17 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
 
       p <- p %>% add_trace(
         x = form_data$NominalTime,
-        y = form_data$Mean_Conc,
+        y = if (log_scale) to_log(form_data$Mean_Conc) else form_data$Mean_Conc,
         type = "scatter", mode = "lines+markers",
         line   = list(color = color_val, width = 3),
         marker = list(color = color_val, size  = 8),
         name = paste("Mean", form),
         legendgroup = paste("mean", form),
+        customdata = form_data$Mean_Conc,
         hovertemplate = paste0(
           "<b>Treatment:</b> ", form, "<br>",
           "<b>Time:</b> %{x}<br>",
-          "<b>Mean Concentration:</b> %{y:.3f}<br>",
+          "<b>Mean Concentration:</b> %{customdata:.3f}<br>",
           "<b>N:</b> %{text}<br>",
           "<extra></extra>"
         ),
@@ -650,6 +700,26 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
   
   y_title <- if (log_scale) paste0(gsub(" \\(.*\\)", "", concentration_label), " (natural log scale)") else concentration_label
 
+  yaxis_config <- if (log_scale) {
+    ticks <- .nice_log_axis_ticks(data$Concentration)
+    list(
+      title = y_title,
+      type = "linear",
+      tickmode = "array",
+      tickvals = ticks$tickvals,
+      ticktext = ticks$ticktext,
+      showgrid = TRUE,
+      gridcolor = 'rgba(128,128,128,0.2)'
+    )
+  } else {
+    list(
+      title = y_title,
+      type = "linear",
+      showgrid = TRUE,
+      gridcolor = 'rgba(128,128,128,0.2)'
+    )
+  }
+
   p <- p %>% layout(
     title = list(
       text = "Concentration-Time Profiles",
@@ -660,12 +730,7 @@ plot_concentration_time_interactive <- function(data, log_scale = FALSE, individ
       showgrid = TRUE,
       gridcolor = 'rgba(128,128,128,0.2)'
     ),
-    yaxis = list(
-      title = y_title,
-      type = if (log_scale) "log" else "linear",
-      showgrid = TRUE,
-      gridcolor = 'rgba(128,128,128,0.2)'
-    ),
+    yaxis = yaxis_config,
     hovermode = "closest",
     legend = list(
       orientation = "h",
@@ -710,6 +775,8 @@ plot_be_confidence_intervals_static <- function(be_results) {
     stop("No confidence intervals available for plotting")
   }
   
+  ci_level <- round(ci_data[[1]]$confidence_level %||% 90, 2)
+  
   # Prepare data for plotting
   plot_data <- data.frame(
     Parameter = names(ci_data),
@@ -736,9 +803,9 @@ plot_be_confidence_intervals_static <- function(be_results) {
     geom_errorbar(aes(ymin = Lower, ymax = Upper), width = 0.2, linewidth = 1) +
     geom_hline(yintercept = c(80, 125), linetype = "dashed", color = "red", alpha = 0.7) +
     geom_hline(yintercept = 100, linetype = "solid", color = "gray", alpha = 0.5) +
-    labs(title = "90% Confidence Intervals for Bioequivalence",
+    labs(title = sprintf("%g%% Confidence Intervals for Bioequivalence", ci_level),
          subtitle = "Red dashed lines show bioequivalence limits (80-125%)",
-         y = "Ratio (%) with 90% CI", x = "PK Parameter") +
+         y = sprintf("Ratio (%%) with %g%% CI", ci_level), x = "PK Parameter") +
     theme_minimal() +
     theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
     coord_cartesian(ylim = c(y_min, y_max))
@@ -762,6 +829,8 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
     stop("No confidence intervals available for plotting")
   }
   
+  ci_level <- round(ci_data[[1]]$confidence_level %||% 90, 2)
+  
   # Prepare data for plotting
   plot_data <- data.frame(
     Parameter = names(ci_data),
@@ -774,7 +843,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
   # Add bioequivalence limits
   plot_data$BE_Lower <- 80
   plot_data$BE_Upper <- 125
-  plot_data$BE_Status <- ifelse(plot_data$Lower >= 80 & plot_data$Upper <= 125, 
+  plot_data$BE_Status <- ifelse(round(plot_data$Lower, 2) >= 80 & round(plot_data$Upper, 2) <= 125, 
                                 "Bioequivalent", "Not Bioequivalent")
   
   # Calculate dynamic y-axis limits based on data
@@ -805,11 +874,11 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
         width = 8,
         color = ifelse(plot_data$BE_Status == "Bioequivalent", "blue", "red")
       ),
-      name = "90% CI",
+      name = sprintf("%g%% CI", ci_level),
       hovertemplate = paste(
         "<b>Parameter:</b> %{x}<br>",
         "<b>Point Estimate:</b> %{y:.2f}%<br>",
-        "<b>90% CI:</b> [%{text}]<br>",
+        sprintf("<b>%g%% CI:</b> [%%{text}]<br>", ci_level),
         "<b>Status:</b> %{text}<br>",
         "<extra></extra>"
       ),
@@ -835,7 +904,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
     
     layout(
       title = list(
-        text = "90% Confidence Intervals for Bioequivalence",
+        text = sprintf("%g%% Confidence Intervals for Bioequivalence", ci_level),
         font = list(size = 16)
       ),
       xaxis = list(
@@ -843,7 +912,7 @@ plot_be_confidence_intervals_interactive <- function(be_results) {
         tickangle = 45
       ),
       yaxis = list(
-        title = "Ratio (%) with 90% CI",
+        title = sprintf("Ratio (%%) with %g%% CI", ci_level),
         range = c(y_min, y_max)
       ),
       hovermode = "closest",
@@ -1066,7 +1135,7 @@ plot_pk_boxplots_static <- function(data, parameters = c("AUC0t", "Cmax"),
 #' @param parameter PK parameter to plot (e.g., "AUC0t", "Cmax")
 #' @param subject_order Vector of subject IDs in desired order
 #' @export
-create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
+create_simple_tr_plot <- function(data, parameter, subject_order = NULL, be_limits = c(80, 125)) {
   
   # Find the actual parameter name (handle ln prefix)
   param_name <- parameter
@@ -1119,44 +1188,33 @@ create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
     bioeq_log("Used original scale data", "DEBUG")
   }
   
-  # Apply subject ordering (preserve numerical ordering) - INCLUDE ALL SUBJECTS
-  tr_data <- tr_data %>%
-    mutate(subject_numeric = as.numeric(as.character(subject)))
-  
-  if (!is.null(subject_order)) {
-    # Convert subject_order to numeric for proper ordering
-    subject_order_numeric <- as.numeric(as.character(subject_order))
-    
-    # Order subjects: first those in subject_order, then remaining subjects numerically
-    subjects_in_order <- tr_data$subject_numeric[tr_data$subject_numeric %in% subject_order_numeric]
-    subjects_not_in_order <- sort(tr_data$subject_numeric[!tr_data$subject_numeric %in% subject_order_numeric])
-    
-    # Create final order
-    final_order <- c(
-      subject_order_numeric[subject_order_numeric %in% tr_data$subject_numeric],
-      subjects_not_in_order
-    )
-    
-    # Apply the ordering
-    tr_data <- tr_data %>%
-      arrange(match(subject_numeric, final_order))
-    
-    bioeq_log(sprintf("Final subject order: %s", paste(final_order, collapse = ", ")), "DEBUG")
-  } else {
-    # Default: order ALL subjects numerically
-    tr_data <- tr_data %>%
-      arrange(subject_numeric)
+  if (nrow(tr_data) == 0) {
+    stop("No subjects with both Test and Reference values for ", parameter)
   }
 
+  # Subject IDs as text (numeric or alphanumeric, e.g. "T01"); natural order
+  # = numeric part first, then the full ID
+  tr_data <- tr_data %>%
+    mutate(subject_numeric = as.character(subject))
+  natural_order <- function(ids) {
+    num <- suppressWarnings(as.numeric(gsub("[^0-9.]", "", ids)))
+    ids[order(num, ids, na.last = TRUE)]
+  }
+
+  ids <- tr_data$subject_numeric
+  final_order <- if (!is.null(subject_order)) {
+    so <- as.character(subject_order)
+    c(so[so %in% ids], natural_order(ids[!ids %in% so]))
+  } else {
+    natural_order(ids)
+  }
+  tr_data <- tr_data[match(final_order, tr_data$subject_numeric), , drop = FALSE]
+
   # Add plotting position
-  tr_data$plot_position <- 1:nrow(tr_data)
+  tr_data$plot_position <- seq_len(nrow(tr_data))
 
   bioeq_log(sprintf("Final plot data: %d subjects (order: %s)",
                     nrow(tr_data), paste(tr_data$subject_numeric, collapse = ", ")), "DEBUG")
-  
-  if (nrow(tr_data) == 0) {
-    stop("No data available for plotting after filtering")
-  }
   
   # Add hover text with proper formatting
   tr_data$hover_text <- paste0("Subject: ", tr_data$subject_numeric, 
@@ -1167,8 +1225,8 @@ create_simple_tr_plot <- function(data, parameter, subject_order = NULL) {
     geom_line(aes(group = 1), color = "blue", alpha = 0.6, linewidth = 0.5) +  # Thin line
     geom_point(size = 3, color = "blue") +
     geom_hline(yintercept = 100, linetype = "solid", color = "black", alpha = 0.5) +
-    geom_hline(yintercept = 80, linetype = "dashed", color = "red", alpha = 0.7) +
-    geom_hline(yintercept = 125, linetype = "dashed", color = "red", alpha = 0.7) +
+    geom_hline(yintercept = be_limits[1], linetype = "dashed", color = "red", alpha = 0.7) +
+    geom_hline(yintercept = be_limits[2], linetype = "dashed", color = "red", alpha = 0.7) +
     scale_x_continuous(
       name = "Subject",
       breaks = tr_data$plot_position,

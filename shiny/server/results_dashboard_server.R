@@ -457,28 +457,27 @@ render_seq_subj_test_card <- function(param_result) {
   )
 }
 
-# Card: Group x Treatment interaction — supportive/exploratory analysis only.
-# Requires `param_result$group_treatment_interaction`
-# (compute_group_treatment_interaction() in R/simple_anova.R), populated only
-# when the user opted into the "Test Group x Treatment Interaction" checkbox.
-# Deliberately styled/worded to make it unmistakable that this test is NOT part
-# of the model that determined bioequivalence — per ICH M13A's final guideline,
-# Group x Treatment must stay out of the BE-determining model and is reported
-# only as a supportive analysis.
+# Card: Group x Treatment interaction — supportive analysis (separate model).
+# Requires `param_result$group_treatment_interaction`: from
+# compute_group_treatment_interaction() (R/simple_anova.R, crossover) or
+# parallel_group_interaction_test() (R/be_analysis.R, parallel).
 render_group_treatment_interaction_card <- function(param_result) {
   gt <- param_result$group_treatment_interaction
   if (is.null(gt) || is.null(gt$f) || is.na(gt$f)) return(NULL)
+  fmt_num <- function(x) if (is.null(x) || is.na(x)) "\u2013" else sprintf("%.6f", x)
+  fmt_df <- function(x) if (abs(x - round(x)) < 1e-8) as.character(round(x)) else sprintf("%.2f", x)
+  excluded <- gt$groups_excluded %||% character(0)
   div(class = "card mb-3", style = "border-left: 4px solid #ffc107;",
     div(class = "card-header", style = "background-color: #fff3cd;",
-      h6(class = "card-title mb-0", icon("triangle-exclamation"),
+      h6(class = "card-title mb-0", icon("table"),
          " Group × Treatment Interaction — Supportive Analysis")
     ),
     div(class = "card-body",
       p(style = "font-size: 0.85em; color: #856404; margin-bottom: 10px;",
-        tags$b("Not used to determine bioequivalence."), " Per ICH M13A's final guideline, the ",
-        "Group × Treatment interaction term is excluded from the model that determines BE (it would ",
-        "bias the treatment effect); it is evaluated here only to check whether the treatment effect looks ",
-        "heterogeneous across groups. Tested against the ", tags$code(gt$error_term), " mean square."),
+        sprintf("From a model including Group × Treatment; does not change the BE result. Tested against the %s.",
+                gt$error_term),
+        if (length(excluded) > 0)
+          sprintf(" Group(s) %s excluded (only one treatment).", paste(excluded, collapse = ", "))),
       div(class = "table-responsive",
         tags$table(class = "table table-striped table-hover table-sm",
           tags$thead(class = "table-warning",
@@ -493,11 +492,14 @@ render_group_treatment_interaction_card <- function(param_result) {
           tags$tbody(
             tags$tr(
               tags$td(style = "font-weight: bold;", "Group × Treatment"),
-              tags$td(sprintf("%s, %s", gt$df1, gt$df2), style = "text-align: right;"),
-              tags$td(sprintf("%.6f", gt$ss), style = "text-align: right;"),
-              tags$td(sprintf("%.6f", gt$ms), style = "text-align: right;"),
+              tags$td(sprintf("%s, %s", fmt_df(gt$df1), fmt_df(gt$df2)), style = "text-align: right;"),
+              tags$td(fmt_num(gt$ss), style = "text-align: right;"),
+              tags$td(fmt_num(gt$ms), style = "text-align: right;"),
               tags$td(sprintf("%.2f", gt$f), style = "text-align: right;"),
-              tags$td(format.pval(gt$p, digits = 4), style = "text-align: right;")
+              tags$td(format.pval(gt$p, digits = 4),
+                      if (isTRUE(gt$p < 0.10))
+                        tags$span(class = "badge", style = "background-color: #d39e00; margin-left: 6px;", "p < 0.10"),
+                      style = "text-align: right;")
             )
           )
         )
@@ -649,7 +651,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
   # NOTE: replicateBE's own `Method` column is unreliable for distinguishing
   # A vs B — the installed package version returns "A" even when method.B()
   # was called (contradicts its documented "B-<option>" format). Use our own
-  # anova_method field (set directly by perform_abel_placeholder()) instead.
+  # anova_method field (set directly by perform_abel()) instead.
   is_method_a <- identical(param_result$anova_method, "lm")
 
   # replicateBE::method.A()/method.B() name the acceptance-limit columns
@@ -697,7 +699,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
     div(class = "card-header bg-primary text-white",
       h5(class = "card-title mb-0", 
         icon("flask"), 
-        "ANOVA output from replicateBE"
+        if (identical(param_result$abel_engine, "BioEQ")) "ABEL output (BioEQ, Group in model)" else "ANOVA output from replicateBE"
       )
     ),
     div(class = "card-body",
@@ -752,8 +754,12 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
   # drug, random=~1|subj for Method B). Same structure ABE and RSABE show.
   model_summary_card <- render_model_summary_card(param_result, param_name)
   type3_card     <- render_type3_anova_card(param_result)      # Fixed (Method A) only
-  type3_mixed_card <- render_type3_marginal_card(param_result) # Mixed (Method B) only
+  # Mixed (Method B) only; the BioEQ engine's Method A result carries an lm
+  # drop1() table in type3_ss, which is not this table.
+  type3_mixed_card <- if (is_method_a) NULL else render_type3_marginal_card(param_result)
   seq_subj_card <- render_seq_subj_test_card(param_result)
+  # Supportive Group x Treatment test (BioEQ engine, when requested)
+  group_treatment_card <- render_group_treatment_interaction_card(param_result)
   lsmeans_cards <- render_lsmeans_cards(param_result, param_name)
   param_est_card <- render_parameter_estimates_card(
     param_result,
@@ -767,6 +773,7 @@ format_replicatebe_anova_results <- function(param_result, param_name, be_res) {
     type3_card,
     type3_mixed_card,
     seq_subj_card,
+    group_treatment_card,
     lsmeans_cards,
     param_est_card
   ))
@@ -1054,20 +1061,144 @@ format_parallel_results <- function(param_name, be_res) {
     )
   }
   
-  # Info note
-  info_note <- div(class = "alert alert-info",
-    h6(icon("info-circle"), " About Parallel Group Analysis"),
-    p("Parallel group bioequivalence was assessed using a two-sample t-test on log-transformed data. ",
-      if (grepl("Welch", method_name, ignore.case = TRUE)) {
-        "Welch's approximation was used for unequal variances (recommended). "
-      } else {
-        "Equal variances were assumed (Student's t-test). "
-      },
-      "No ANOVA table is produced for parallel designs; the t-test provides the treatment comparison directly."
+  group_cards <- render_parallel_group_cards(stats)
+
+  return(tagList(summary_card, group_cards, log_scale_panel))
+}
+
+# Cards for a parallel study with groups: Type III table and LS means (when
+# Group is in the BE model), supportive Group x Treatment test, and
+# descriptive statistics by group. Inputs come from be_parallel()
+# (R/be_analysis.R): stats$group_model, stats$group_treatment_interaction,
+# stats$group_summary.
+render_parallel_group_cards <- function(stats) {
+  if (is.null(stats)) return(NULL)
+  gm <- stats$group_model
+  num <- function(x, fmt = "%.6f") if (is.null(x) || is.na(x)) "\u2013" else sprintf(fmt, x)
+  dfs <- function(x) if (is.na(x)) "\u2013" else if (abs(x - round(x)) < 1e-8) as.character(round(x)) else sprintf("%.2f", x)
+  rt <- function(...) tags$td(..., style = "text-align: right;")
+  rh <- function(...) tags$th(..., style = "text-align: right;")
+
+  type3_card <- NULL
+  lsm_card <- NULL
+  notes_box <- NULL
+  if (!is.null(gm)) {
+    t3 <- gm$type3
+    rows <- lapply(seq_len(nrow(t3)), function(i) tags$tr(
+      tags$td(style = "font-weight: bold;", t3$Source[i]),
+      rt(dfs(t3$DF[i])),
+      if (!gm$welch) rt(num(t3$SS[i])),
+      if (!gm$welch) rt(num(t3$MS[i])),
+      rt(dfs(t3$DenDF[i])),
+      rt(sprintf("%.2f", t3$F[i])),
+      rt(format.pval(t3$p[i], digits = 4))
+    ))
+    if (!gm$welch) {
+      rows <- c(rows, list(tags$tr(
+        tags$td(style = "font-weight: bold;", "Residual"),
+        rt(dfs(gm$residual$df)), rt(num(gm$residual$ss)), rt(num(gm$residual$ms)),
+        rt(""), rt(""), rt("")
+      )))
+    }
+    resid_note <- if (gm$welch) {
+      p(style = "font-size: 0.85em; margin-bottom: 0;",
+        sprintf("Residual variance: Reference %.6f, Test %.6f (REML).",
+                gm$residual$variance_R, gm$residual$variance_T))
+    }
+    type3_card <- div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("table"), " Type III Tests of Fixed Effects")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive",
+          tags$table(class = "table table-striped table-hover table-sm",
+            tags$thead(class = "table-info",
+              tags$tr(
+                tags$th("Source"), rh("DF"),
+                if (!gm$welch) rh("Type III SS"),
+                if (!gm$welch) rh("Mean Square"),
+                rh("Den DF"), rh("F Value"), rh("Pr > F")
+              )
+            ),
+            tags$tbody(rows)
+          )
+        ),
+        resid_note
+      )
     )
-  )
-  
-  return(tagList(summary_card, log_scale_panel, info_note))
+
+    lsm <- gm$lsmeans
+    dif <- gm$difference
+    ci_pct <- sprintf("%.0f%%", dif$level * 100)
+    lsm_card <- div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("balance-scale"), " Least Squares Means (ln scale)")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive mb-3",
+          tags$table(class = "table table-sm table-bordered",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Treatment"), rh("LSMean"), rh("Std Error"), rh("DF"),
+                      rh(paste(ci_pct, "Lower")), rh(paste(ci_pct, "Upper")))
+            ),
+            tags$tbody(lapply(seq_len(nrow(lsm)), function(i) tags$tr(
+              tags$td(lsm$Treatment[i]), rt(num(lsm$lsmean[i])), rt(num(lsm$se[i])),
+              rt(dfs(lsm$df[i])), rt(num(lsm$lower[i])), rt(num(lsm$upper[i]))
+            )))
+          )
+        ),
+        div(class = "table-responsive",
+          tags$table(class = "table table-sm table-bordered",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Difference"), rh("Estimate"), rh("Std Error"), rh("DF"),
+                      rh("t Value"), rh("Pr > |t|"),
+                      rh(paste(ci_pct, "Lower")), rh(paste(ci_pct, "Upper")))
+            ),
+            tags$tbody(tags$tr(
+              tags$td("T \u2212 R"), rt(num(dif$estimate)), rt(num(dif$se)), rt(dfs(dif$df)),
+              rt(sprintf("%.4f", dif$t)), rt(format.pval(dif$p, digits = 4)),
+              rt(num(dif$lower)), rt(num(dif$upper))
+            ))
+          )
+        ),
+        if (isTRUE(gm$interaction))
+          p(style = "font-size: 0.85em; margin: 10px 0 0 0;",
+            "T \u2212 R is averaged with equal weight across groups.")
+      )
+    )
+
+    if (length(gm$notes) > 0) {
+      notes_box <- div(class = "alert alert-warning", lapply(gm$notes, p, style = "margin-bottom: 0;"))
+    }
+  }
+
+  gs <- stats$group_summary
+  group_card <- if (!is.null(gs) && nrow(gs) > 0) {
+    div(class = "card mb-3",
+      div(class = "card-header",
+        h6(class = "card-title mb-0", icon("layer-group"), " Descriptive Statistics by Group")
+      ),
+      div(class = "card-body",
+        div(class = "table-responsive",
+          tags$table(class = "table table-striped table-sm",
+            tags$thead(class = "table-light",
+              tags$tr(tags$th("Group"), rh("N (Test)"), rh("N (Reference)"),
+                      rh("Geometric Mean (Test)"), rh("Geometric Mean (Reference)"),
+                      rh("T/R (%)"))
+            ),
+            tags$tbody(lapply(seq_len(nrow(gs)), function(i) tags$tr(
+              tags$td(gs$Group[i]), rt(gs$n_T[i]), rt(gs$n_R[i]),
+              rt(num(gs$gm_T[i], "%.4f")), rt(num(gs$gm_R[i], "%.4f")),
+              rt(num(gs$ratio_pct[i], "%.2f"))
+            )))
+          )
+        )
+      )
+    )
+  }
+
+  tagList(notes_box, type3_card, lsm_card,
+          render_group_treatment_interaction_card(stats), group_card)
 }
 
 results_dashboard_server <- function(id, be_results, nca_results, analysis_config, carryover_results = NULL, missing_data_log = NULL) {
@@ -1608,7 +1739,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
     # Individual subject interpretation - moved to PK Parameters tab
     
     # ── Missing Data Summary output ──
-    output$missing_data_summary <- renderUI({
+    # Concentration-level missing data (concentration-time uploads only)
+    concentration_missing_summary <- function() {
       log_data <- NULL
       if (!is.null(missing_data_log)) {
         tryCatch({
@@ -1739,8 +1871,65 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       }
       
       do.call(div, summary_elements)
+    }
+
+    output$missing_data_summary <- renderUI({
+      mp <- be_results()$missing_periods
+      if (is.null(mp)) return(concentration_missing_summary())
+
+      sub_box <- function(title, ...) div(
+        style = "border: 1px solid #dee2e6; border-radius: 5px; padding: 12px; margin-bottom: 12px;",
+        h5(title, style = "margin-top: 0; font-weight: 600;"), ...)
+
+      periods_body <- if (!mp$applicable) {
+        p("Not applicable: the dataset has no Period column.", style = "margin-bottom: 0;")
+      } else if (is.null(mp$table)) {
+        div(class = "alert alert-success", style = "margin-bottom: 0;",
+            icon("check-circle"), tags$strong(" No Missing Periods"))
+      } else {
+        tagList(
+          div(class = "alert alert-warning", style = "padding: 10px; margin-bottom: 10px;",
+              icon("exclamation-triangle"),
+              tags$strong(sprintf(" %d subject(s) with missing period(s)", nrow(mp$table)))),
+          div(style = "max-height: 300px; overflow-y: auto;",
+              tags$table(class = "table table-striped table-condensed", style = "margin-bottom: 0;",
+                tags$thead(tags$tr(lapply(names(mp$table), tags$th))),
+                tags$tbody(lapply(seq_len(nrow(mp$table)), function(i)
+                  tags$tr(lapply(unname(unlist(mp$table[i, ])), tags$td))))))
+        )
+      }
+
+      tagList(
+        if (mp$is_concentration) sub_box("Concentration Data", concentration_missing_summary()),
+        sub_box("Periods", periods_body)
+      )
     })
     
+    # Outlier detection summary (only when the option was run)
+    output$outlier_summary <- renderUI({
+      oa <- be_results()$outlier_analysis
+      if (is.null(oa)) return(NULL)
+      html_table <- function(tab) {
+        tags$table(class = "table table-striped table-condensed",
+          tags$thead(tags$tr(lapply(names(tab), tags$th))),
+          tags$tbody(lapply(seq_len(nrow(tab)), function(i)
+            tags$tr(lapply(unname(unlist(tab[i, ])), function(v)
+              tags$td(style = if (identical(v, "PASS")) "color: #28a745; font-weight: bold;"
+                              else if (identical(v, "FAIL")) "color: #dc3545; font-weight: bold;", v))))))
+      }
+      tagList(br(), fluidRow(column(12, div(class = "summary-card",
+        h4("Outlier Detection Summary"),
+        html_table(outlier_summary_table(oa)),
+        p(class = "text-muted", sprintf(
+          "replicateBE, studentized residuals of the Reference model, fence %s \u00d7 IQR. CVwR without Outliers excludes the listed subjects. Recalculated Limits use that CVwR; CI, GMR and BE apply them to the point estimate and CI from all data.",
+          format(oa$fence))),
+        h4("Results without Outlying Subjects"),
+        html_table(outlier_excluded_table(oa)),
+        p(class = "text-muted",
+          "Same model and settings, refitted without the subjects listed for each parameter. Limits use the CVwR of the retained data.")
+      ))))
+    })
+
     # Carryover summary output
     output$carryover_summary <- renderUI({
       if (is.null(carryover_results) || is.null(carryover_results())) {
@@ -1752,16 +1941,32 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       }
       
       carryover_data <- carryover_results()
-      n_flagged <- nrow(carryover_data$flagged_subjects)
-      n_total <- nrow(carryover_data$carryover_data)
+      # "Detected" = any subject/period with a real (non-zero, non-BLQ)
+      # pre-dose concentration - i.e. actual carryover signal - regardless
+      # of whether it exceeds the exclusion threshold. This must always be
+      # reported. "Flagged"/excluded is a narrower subset: only subjects
+      # whose carryover *exceeds* the threshold get excluded from the BE
+      # analysis. Conflating the two (reporting only flagged subjects here)
+      # silently hides a real, sub-threshold carryover finding from the
+      # on-screen summary - it should only ever change what gets excluded,
+      # never what gets reported.
+      full_details <- carryover_data$carryover_data
+      detected_details <- if (!is.null(full_details) && nrow(full_details) > 0) {
+        full_details[!is.na(full_details$`% of Cmax`) & full_details$`% of Cmax` > 0, ]
+      } else {
+        full_details[0, ]
+      }
+      n_detected <- nrow(detected_details)
+      n_total <- nrow(full_details)
       threshold_percent <- carryover_data$threshold * 100
-      
+
       # Determine which subjects were actually excluded from analysis
       # Check if subjects with carryover are present in the NCA results
+      n_flagged <- nrow(carryover_data$flagged_subjects)
       actually_excluded_subjects <- character(0)
       if (n_flagged > 0 && !is.null(nca_results())) {
         flagged_subject_ids <- carryover_data$flagged_subjects$Subject
-        
+
         # Get subjects that are in NCA results
         nca_res <- nca_results()
         if (is.data.frame(nca_res)) {
@@ -1771,65 +1976,76 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         } else {
           analyzed_subjects <- character(0)
         }
-        
+
         # Subjects with carryover that are NOT in the analysis results were actually excluded
         actually_excluded_subjects <- flagged_subject_ids[!flagged_subject_ids %in% analyzed_subjects]
       }
-      
-      if (n_flagged == 0) {
+
+      if (n_detected == 0) {
         return(div(
           class = "alert alert-success",
           h5("✅ No Carryover Detected"),
-          p(paste0("Analysis of ", n_total, " subjects found no carryover exceeding ", 
-                   threshold_percent, "% threshold per ICH M13A guidelines."))
+          p(paste0("Analysis of ", n_total, " subjects found no detectable pre-dose carryover ",
+                   "(", threshold_percent, "% of Cmax exclusion threshold per ICH M13A guidelines)."))
         ))
       } else {
-        # Get detailed information about flagged subjects
-        flagged_details <- carryover_data$flagged_subjects
-        
-        # Create detailed subject information
-        subject_details <- lapply(1:nrow(flagged_details), function(i) {
-          row <- flagged_details[i, ]
+        # Create detailed subject information for every subject with a
+        # detected pre-dose signal, not just the ones over threshold.
+        subject_details <- lapply(1:nrow(detected_details), function(i) {
+          row <- detected_details[i, ]
+          over_threshold <- identical(row$Status, "EXCLUDE")
           excluded_status <- if (row$Subject %in% actually_excluded_subjects) {
             "EXCLUDED from BE analysis"
+          } else if (over_threshold) {
+            "Over threshold, INCLUDED in BE analysis"
           } else {
-            "INCLUDED in BE analysis"
+            paste0("Below ", threshold_percent, "% threshold, INCLUDED in BE analysis")
           }
-          
-          div(style = "margin: 8px 0; padding: 10px; background-color: #fff3cd; border-radius: 4px; border-left: 3px solid #ffc107;",
+          status_color <- if (row$Subject %in% actually_excluded_subjects) {
+            "#dc3545"
+          } else if (over_threshold) {
+            "#dc3545"
+          } else {
+            "#28a745"
+          }
+
+          div(style = paste0("margin: 8px 0; padding: 10px; border-radius: 4px; border-left: 3px solid ",
+                              if (over_threshold) "#ffc107" else "#adb5bd", ";",
+                              " background-color: ", if (over_threshold) "#fff3cd" else "#f8f9fa", ";"),
             tags$strong(paste0("Subject ", row$Subject, " (Period ", row$Period, "):")),
             br(),
-            paste0("Pre-dose: ", format(row$`Pre-dose Conc`, digits = 3, nsmall = 1), 
+            paste0("Pre-dose: ", format(row$`Pre-dose Conc`, digits = 3, nsmall = 1),
                    " | Cmax: ", format(row$Cmax, digits = 3, nsmall = 1),
                    " | ", format(row$`% of Cmax`, digits = 3, nsmall = 1), "% of Cmax"),
             br(),
-            tags$span(style = if (row$Subject %in% actually_excluded_subjects) "color: #dc3545; font-weight: bold;" else "color: #28a745; font-weight: bold;",
+            tags$span(style = paste0("color: ", status_color, "; font-weight: bold;"),
               excluded_status
             )
           )
         })
-        
+
         return(div(
           class = "alert alert-warning",
           h5("⚠️ Carryover Detected"),
-          p(paste0("Found carryover in ", n_flagged, " out of ", n_total, 
-                   " subjects (", round(n_flagged/n_total*100, 1), "%)."),
+          p(paste0("Found detectable carryover in ", n_detected, " out of ", n_total,
+                   " subjects (", round(n_detected/n_total*100, 1), "%)."),
             br(),
-            paste0("Threshold: ", threshold_percent, "% of Cmax from same period.")),
+            paste0("Exclusion threshold: ", threshold_percent, "% of Cmax from same period — ",
+                   "only subjects above this are removed from the BE analysis.")),
           br(),
-          tags$strong("Affected Subjects:"),
+          tags$strong("Subjects with detected carryover:"),
           div(style = "margin-top: 10px;", subject_details),
           br(),
           if (length(actually_excluded_subjects) > 0) {
             div(style = "margin-top: 10px; padding: 8px; background-color: #f8d7da; border-radius: 4px; color: #721c24;",
-              tags$strong("Note: "), 
+              tags$strong("Note: "),
               paste0(length(actually_excluded_subjects), " subject(s) with carryover were excluded from bioequivalence analysis: ",
                      paste(actually_excluded_subjects, collapse = ", "))
             )
           } else {
             div(style = "margin-top: 10px; padding: 8px; background-color: #d4edda; border-radius: 4px; color: #155724;",
-              tags$strong("Note: "), 
-              "Subjects with carryover were flagged but included in bioequivalence analysis."
+              tags$strong("Note: "),
+              "No subject's carryover exceeded the exclusion threshold; all subjects were included in the bioequivalence analysis."
             )
           }
         ))
@@ -1863,7 +2079,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         
         # Compute dynamic CI label from alpha
         alpha_level <- analysis_cfg$alpha_level %||% 0.05
-        ci_pct <- round((1 - alpha_level * 2) * 100)
+        ci_pct <- round((1 - alpha_level * 2) * 100, 2)
         ci_label <- paste0(ci_pct, "% CI")
         
         # Get analysis type and method
@@ -1910,11 +2126,19 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         } else {
           is_parallel <- identical(be_res$design %||% "", "parallel")
           model_label <- if (is_parallel) {
-            if (isTRUE(analysis_cfg$welch_correction)) "Welch's Two-Sample t-test" else "Student's Two-Sample t-test"
-          } else if (identical(analysis_cfg$anova_model, "mixed")) {
-            "Mixed Effects (nlme)"
+            be_res$parallel_model$label %||%
+              (if (isTRUE(analysis_cfg$welch_correction)) "Welch's Two-Sample t-test" else "Student's Two-Sample t-test")
           } else {
-            "Fixed Effects (lm)"
+            switch(analysis_cfg$anova_model %||% "fixed",
+                   "fixed" = "Fixed Effects (lm)",
+                   "nlme" = "Mixed Effects — nlme (REML)",
+                   "satterthwaite" = "Mixed Effects — Satterthwaite DF",
+                   "kenward-roger" = "Mixed Effects — Kenward-Roger DF",
+                   analysis_cfg$anova_model)
+          }
+          if (!is_parallel && any(vapply(be_res$anova_results$anova_results %||% list(),
+                                         function(r) isTRUE(r$interaction_in_model), logical(1)))) {
+            model_label <- paste(model_label, "with Group × Treatment (equal weight across groups)")
           }
 
           div(class = "alert alert-info",
@@ -1923,7 +2147,17 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
             br(),
             tags$small(
               "Design: ", be_res$design %||% "2x2x2 crossover", " | ",
-              "BE Limits: ", sprintf("%.0f–%.0f%%", be_lower, be_upper)
+              "BE Limits: ", {
+                lp <- analysis_cfg$be_limits_per_param
+                f2 <- function(l) sprintf("%.2f–%.2f%%", as.numeric(l$lower %||% be_lower),
+                                          as.numeric(l$upper %||% be_upper))
+                if (is.null(lp) || identical(f2(lp$AUC), f2(lp$Cmax))) {
+                  if (is.null(lp)) sprintf("%.2f–%.2f%%", be_lower, be_upper) else f2(lp$AUC)
+                } else {
+                  sprintf("AUC %s, Cmax %s", f2(lp$AUC), f2(lp$Cmax))
+                }
+              },
+              if (isTRUE(analysis_cfg$nti)) " (narrow therapeutic index)"
             )
           )
         }
@@ -2007,7 +2241,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
                 "\u2014"
               }
             } else {
-              criterion_str  <- sprintf("90%% CI: [%.2f%%, %.2f%%]", ci$ci_lower, ci$ci_upper)
+              criterion_str  <- sprintf("%s: [%.2f%%, %.2f%%]", ci_label, ci$ci_lower, ci$ci_upper)
               constraint_str <- "80\u2013125% (standard ABE, s_wR < 0.294)"
             }
 
@@ -2039,6 +2273,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
             limit_type <- " (expanded ABEL)"
           } else if (!is.null(ci$limits_used$type) && ci$limits_used$type == "scaled") {
             limit_type <- " (scaled RSABE)"
+          } else if (!is.null(ci$limits_used$type) && ci$limits_used$type == "nti") {
+            limit_type <- " (NTI)"
           } else {
             limit_type <- " (fixed)"
           }
@@ -2082,7 +2318,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
                 swR <- suppressWarnings(as.numeric(ci_p$sw_reference))
                 if (!is.na(swR)) s2R <- swR^2
               }
-              src <- "ABEL (replicateBE)"
+              src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
             }
             # Priority 2: replicateBE output on the anova_data entry
             else if (!is.null(pr) && !is.null(pr$replicatebe_output)) {
@@ -2090,7 +2326,7 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
               swR <- suppressWarnings(as.numeric(rb$swR))
               cvR <- suppressWarnings(as.numeric(rb$`CVwR(%)`))
               if (!is.na(swR)) s2R <- swR^2
-              src <- "ABEL (replicateBE)"
+              src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
             }
             # Priority 3: RSABE — Reference-only ANOVA
             else if (!is.null(pr) && !is.null(pr$s2_wR)) {
@@ -2398,7 +2634,8 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
       data_logged <- isTRUE(param_result$data_was_logged) ||
                      grepl("^(ln|log)", param_name, ignore.case = TRUE)
       replicate_info <- compute_replicate_intra_subject_variability(
-        param_result$model, is_log_scale = data_logged)
+        param_result$model, is_log_scale = data_logged,
+        data = param_result$variability_data, y_col = param_result$parameter)
 
       # ── Summary card: 3 focused columns ───────────────────────────────────────
       summary_card <- {
@@ -2419,11 +2656,11 @@ results_dashboard_server <- function(id, be_results, nca_results, analysis_confi
         tse   <- param_result$treatment_se   %||% NA
         tdf   <- param_result$residual_df    %||% NA
         if (!is.na(tcoef) && !is.na(tse) && !is.na(tdf) && tdf > 0) {
-          t_crit_be  <- qt(0.95, tdf)
+          t_crit_be  <- qt(1 - (analysis_config()$alpha_level %||% 0.05), tdf)
           gmr_val    <- 100 * exp(tcoef)
           ci_lo_be   <- 100 * exp(tcoef - t_crit_be * tse)
           ci_hi_be   <- 100 * exp(tcoef + t_crit_be * tse)
-          be_pass    <- ci_lo_be >= 80.0 && ci_hi_be <= 125.0
+          be_pass    <- isTRUE(be_within_limits(ci_lo_be, ci_hi_be, 80, 125))
         } else {
           gmr_val <- ci_lo_be <- ci_hi_be <- NA
           be_pass <- FALSE

@@ -1,47 +1,30 @@
 # Anomaly Detection Server Module
-# Backs the anomaly_detection_ui module. Pulls the currently-uploaded BE
-# dataset (via shared reactive) or accepts a separate upload, runs the pairwise
-# / multivariate / distribution-check analyses, and renders results.
+# Backs the anomaly_detection_ui module. Available once the BE analysis has
+# been run: pairwise screens use the uploaded (mapped) concentration-time data;
+# trend and subgroup BE use the PK data and settings of that BE run.
 
-anomaly_detection_server <- function(id, uploaded_data) {
+anomaly_detection_server <- function(id, uploaded_data, be_inputs) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    # On startup, default to "Upload dataset" if no shared dataset is loaded.
-    observe({
-      d <- tryCatch(uploaded_data(), error = function(e) NULL)
-      if (is.null(d) || (is.data.frame(d) && nrow(d) == 0)) {
-        updateRadioButtons(session, "data_source", selected = "upload")
-      }
-    })
+    # =========================================================================
+    # Gate: module opens only after a BE analysis has been run
+    # =========================================================================
+
+    output$ad_ready <- reactive(!is.null(be_inputs()))
+    outputOptions(output, "ad_ready", suspendWhenHidden = FALSE)
 
     # =========================================================================
     # Reactive data plumbing
     # =========================================================================
 
-    # Locally uploaded data (used only when data_source == "upload")
-    local_data <- reactive({
-      req(input$data_source == "upload", input$ad_file)
-      f <- input$ad_file
-      ext <- tolower(tools::file_ext(f$name))
-      tryCatch({
-        if (ext %in% c("csv", "txt")) readr::read_csv(f$datapath, show_col_types = FALSE)
-        else if (ext == "tsv")        readr::read_tsv(f$datapath, show_col_types = FALSE)
-        else if (ext %in% c("xls", "xlsx")) readxl::read_excel(f$datapath)
-        else                          read.csv(f$datapath, stringsAsFactors = FALSE)
-      }, error = function(e) {
-        showNotification(paste("File read failed:", e$message), type = "error")
-        NULL
-      })
-    })
-
-    # Selected source data (long format)
+    # Concentration-time data as uploaded and mapped (T/R coded)
     source_data <- reactive({
-      d <- if (input$data_source == "upload") local_data() else uploaded_data()
-      validate(need(!is.null(d) && nrow(d) > 0,
-                    "No dataset available. Upload data or load a BE dataset first."))
+      req(be_inputs())
+      d <- uploaded_data()
+      validate(need(!is.null(d) && nrow(d) > 0, "No dataset available."))
       validate(need(all(c("Subject", "Time", "Concentration") %in% names(d)),
-                    "Dataset must contain Subject, Time, Concentration columns for anomaly detection."))
+                    "Pairwise comparison requires concentration-time data."))
       as.data.frame(d)
     })
 
@@ -66,10 +49,10 @@ anomaly_detection_server <- function(id, uploaded_data) {
     # =========================================================================
 
     output$data_status <- renderUI({
-      d <- tryCatch(source_data(), error = function(e) NULL)
-      if (is.null(d)) {
+      d <- tryCatch(source_data(), error = function(e) conditionMessage(e))
+      if (is.character(d)) {
         return(div(class = "alert alert-warning",
-                   icon("circle-exclamation"), " No dataset loaded."))
+                   icon("circle-exclamation"), " ", d))
       }
       div(class = "alert alert-success",
           icon("circle-check"), strong(" Dataset ready."),
@@ -98,292 +81,241 @@ anomaly_detection_server <- function(id, uploaded_data) {
     })
 
     # =========================================================================
-    # Tab 2: Pairwise Comparison
+    # Tab 2: Pairwise Comparison (one comparison type at a time)
     # =========================================================================
 
-    pair_results <- reactiveVal(NULL)
-
-    # Per-analysis metadata: which battery to run, score column to sort by,
-    # and overlay rendering hint.
-    pair_specs <- list(
-      overlap = list(
-        label   = "Overlapping duplicates",
-        runner  = function(M) run_overlap_battery(M),
-        score   = "ccc",          # Lin's CCC: closest to 1 = most similar
-        overlay = "raw"
-      ),
-      scaled = list(
-        label   = "Scaled duplicates",
-        runner  = function(M) run_scaled_battery(M),
-        score   = "scale_score",  # r2 * |slope-1|: line fit AND non-identity slope
-        overlay = "normalised"
-      ),
-      lag = list(
-        label   = "Time-shifted duplicates",
-        runner  = function(M) run_lag_battery(M),
-        score   = "shift_r2",   # post-shift agreement (r² of aligned overlap)
-        overlay = "raw"
-      ),
-      dynamics = list(
-        label   = "Dynamic pattern match",
-        runner  = function(M) run_dynamics_battery(M),
-        score   = "derivative_pearson",  # correlation of first differences
-        overlay = "normalised"
-      )
-    )
-
-    # Help text per analysis (shown in modal when ? icon clicked)
-    pair_help_text <- list(
-      overlap = tagList(
-        h4("Overlapping duplicates"),
-        p("Detects literal or near-literal re-use of a profile \u2014 ",
-          "two subject-period records whose concentrations match across all timepoints."),
-        tags$ul(
-          tags$li(strong("Lin's CCC:"), " concordance correlation; penalises both shape and scale shifts."),
-          tags$li(strong("f2 similarity factor:"), " mean-squared difference of raw values (FDA dissolution metric)."),
-          tags$li(strong("SaToWIB regression:"), " linear fit B ~ A; slope \u2248 1 and r\u00B2 \u2248 1 = exact copy.")
-        ),
-        p(em("High score = candidate duplicate. Always confirm by inspecting the overlay."))
-      ),
-      scaled = tagList(
-        h4("Scaled duplicates (proportional differences)"),
-        p("Detects pairs whose values are a proportional rescaling of each other across ",
-          "the whole profile \u2014 same shape, uniformly higher or lower amplitude ",
-          "(e.g. a dilution / concentration error)."),
-        tags$ul(
-          tags$li(strong("SaToWIB regression r\u00B2 \u2248 1:"), " all timepoints fall on a single line."),
-          tags$li(strong("|slope \u2212 1| large:"), " the line is not the identity \u2014 one profile is uniformly higher or lower.")
-        ),
-        p(em("Single-point Cmax spikes are intentionally not flagged here \u2014 they break r\u00B2 ",
-             "and are easier to spot visually in the overlay plots."))
-      ),
-      lag = tagList(
-        h4("Time-shifted duplicates"),
-        p("Detects re-use disguised by shifting a profile in time \u2014 ",
-          "shape is identical but the curve appears earlier or later."),
-        tags$ul(
-          tags$li(strong("Cross-correlation lag:"), " the timepoint offset at which the two profiles best align."),
-          tags$li(strong("Cross-correlation peak:"), " correlation at that optimal lag (must be > 0)."),
-          tags$li(strong("shift_r\u00B2 (sort key):"), " r\u00B2 of the two profiles AFTER applying the optimal lag. ",
-                  "Only a true time-shifted copy gives shift_r\u00B2 \u2248 1; coincidental shape matches give shift_r\u00B2 << 1."),
-          tags$li(strong("DTW distance / lag:"), " Dynamic Time Warping's own nonlinear best-alignment distance and ",
-                  "offset, shown alongside the cross-correlation columns as corroborating evidence \u2014 a small DTW ",
-                  "distance on a pair that already cleared the gate strengthens the case; it does not gate on its own.")
-        ),
-        p(em("Gated to |lag| \u2265 1, peak > 0, and shift_r\u00B2 \u2265 0.90 so only genuine shifted copies appear. ",
-             "An empty table is the expected result for clean data \u2014 it means no pair matched this closely, ",
-             "not that the analysis failed."))
-      ),
-      dynamics = tagList(
-        h4("Dynamic pattern match"),
-        p("Detects re-use of rise / fall dynamics independent of magnitude \u2014 ",
-          "the local slopes (\u0394-concentration) match even when absolute values differ."),
-        tags$ul(
-          tags$li(strong("Derivative Pearson:"), " correlation of first differences; matches \"motion\" of the curve."),
-          tags$li(strong("Pearson on Cmax-normalised:"), " confirmation that overall shape also tracks."),
-          tags$li(strong("Lin's CCC:"), " low CCC isolates pairs that share dynamics without sharing amplitude.")
-        ),
-        p(em("This is the subtlest pattern \u2014 use it as a confirmatory check on candidates already flagged elsewhere."))
-      )
-    )
+    pair_screen <- reactiveVal(NULL)
 
     observeEvent(input$pair_help, {
-      key <- input$pair_analysis %||% "overlap"
       showModal(modalDialog(
-        title = NULL,
-        pair_help_text[[key]],
-        easyClose = TRUE,
-        size = "m",
-        footer = modalButton("Close")
+        title = "Comparison types",
+        p("Every profile is compared with every other profile, sample by sample at the same nominal times, ",
+          "using the concentrations as reported."),
+        tags$ul(
+          tags$li(strong("Duplicate: "), "profiles with nearly the same concentrations at every time. ",
+                  "Each matched sample pair gives a % difference; these are combined into a profile duplicate CV, ",
+                  "and Similarity = 1 \u2212 CV (1 = identical). Ranked highest first."),
+          tags$li(strong("Dilution: "), "Profile 2 is Profile 1 with every concentration lowered by the same ",
+                  "proportion. Ranked by Ratio Variation (how consistent the P2 / P1 ratio is across samples), lowest first."),
+          tags$li(strong("Over-spike: "), "Profile 2 is Profile 1 with every concentration raised by the same ",
+                  "proportion. Ranked by Ratio Variation, lowest first."),
+          tags$li(strong("Reordered samples: "), "the two profiles contain the same results assigned to different ",
+                  "times. Results are matched lowest to lowest regardless of time; ranked by Matched Mean % Difference, lowest first.")
+        ),
+        easyClose = TRUE, size = "m", footer = modalButton("Close")
       ))
     })
 
-    observeEvent(input$run_pairwise, {
-      obj <- tryCatch(profile_obj(), error = function(e) NULL)
-      if (is.null(obj) || nrow(obj$matrix) < 2) {
-        showNotification("Need at least 2 profiles to compare.", type = "warning")
-        return()
-      }
-      key  <- input$pair_analysis %||% "overlap"
-      spec <- pair_specs[[key]]
-      withProgress(message = sprintf("Running %s...", spec$label), value = 0.2, {
-        res <- tryCatch(
-          spec$runner(obj$matrix),
-          error = function(e) {
-            showNotification(paste("Comparison failed:", e$message), type = "error")
-            NULL
-          }
-        )
-        incProgress(0.7)
-        pair_results(if (is.null(res)) NULL
-                     else list(table = res, spec = spec, key = key))
-        incProgress(0.1)
+    observeEvent(profile_obj(), {
+      obj <- profile_obj()
+      if (nrow(obj$matrix) < 2) { pair_screen(NULL); return() }
+      subjects <- if ("Subject" %in% names(obj$meta)) obj$meta$Subject else obj$ids
+      withProgress(message = "Scoring profile pairs...", value = 0.3, {
+        pair_screen(tryCatch(run_pair_screen(obj$matrix, subjects),
+                             error = function(e) {
+                               showNotification(paste("Comparison failed:", e$message), type = "error")
+                               NULL
+                             }))
       })
     })
 
-    # Batteries that gate rows to NA (only "lag" today) can legitimately
-    # return zero qualifying rows on clean data — that's a finding ("no
-    # matches this strict"), not a failure, so the empty-table message must
-    # say so rather than reading like the comparison didn't run.
-    gated_zero_message <- list(
-      lag = "No time-shifted duplicate pairs detected — 0 pairs met the |lag| ≥ 1, peak > 0, shift_r² ≥ 0.90 criteria. This is the expected result for clean data, not an error."
-    )
+    # Dilution / over-spike factor limits are user settings (default 0.90 / 1.10);
+    # a reordering moves at least 2 samples.
+    pair_opts <- reactive({
+      num_or <- function(x, d) if (is.null(x) || is.na(x)) d else x
+      list(max_factor = num_or(input$max_factor, 0.90),
+           min_factor = num_or(input$min_factor, 1.10),
+           min_moved = 2, max_move = NA)
+    })
+
+    is_duplicate <- reactive(identical(input$pair_analysis %||% "duplicate", "duplicate"))
+
+    # Ranked pairs for the selected comparison (all pair types)
+    pair_ranked <- reactive({
+      P <- pair_screen()
+      req(P)
+      rank_pair_comparison(P, input$pair_analysis %||% "duplicate", pair_opts())
+    })
+
+    # Displayed rows: pair type (Duplicate only; others between subjects), top N
+    pair_view <- reactive({
+      R <- pair_ranked()
+      types <- switch(if (is_duplicate()) input$pair_type %||% "between" else "between",
+                      between = "Between subjects", same = "Same subject",
+                      both = c("Between subjects", "Same subject"))
+      R <- R[R$pair_type %in% types, , drop = FALSE]
+      head(R, input$top_n_pairs %||% 10)
+    })
 
     output$pair_table <- DT::renderDataTable({
-      pr <- pair_results()
-      validate(need(!is.null(pr), "Choose a comparison and click 'Run Comparison'."))
-      df        <- pr$table
-      score_col <- pr$spec$score
-      # Drop rows with no score, then sort descending in R so DT
-      # inherits the correct order regardless of NA handling.
-      df <- df[!is.na(df[[score_col]]), , drop = FALSE]
-      df <- df[order(-df[[score_col]]), , drop = FALSE]
-      n  <- min(nrow(df), input$top_n_pairs %||% 50)
-      df <- head(df, n)
-      # Move the score column right after id1/id2 so it is visually obvious
-      # which column the ranking is based on.
-      front <- intersect(c("id1", "id2", score_col), names(df))
-      df    <- df[, c(front, setdiff(names(df), front)), drop = FALSE]
-      num_cols  <- which(sapply(df, is.numeric))
-      score_idx <- which(names(df) == score_col) - 1  # 0-indexed for DT
-      # Rename id1/id2 for display only (after index math)
-      names(df)[names(df) == "id1"] <- "Profile 1"
-      names(df)[names(df) == "id2"] <- "Profile 2"
-      zero_msg <- gated_zero_message[[pr$key]] %||% "No data available in table"
+      validate(need(!is.null(pair_screen()), "Load a dataset with at least 2 profiles."))
+      P <- pair_view()
+      type <- input$pair_analysis %||% "duplicate"
+      df <- data.frame(Rank = P$Rank, `Profile 1` = P$id1, `Profile 2` = P$id2,
+                       check.names = FALSE, stringsAsFactors = FALSE)
+      if (type == "duplicate") {
+        df$Similarity               <- round(P$similarity, 3)
+        df$`Mean % Difference`      <- round(P$pdiff_mean, 1)
+        df$`Max % Difference`       <- round(P$pdiff_max, 1)
+      } else if (type %in% c("dilution", "overspike")) {
+        # Per-sample % change of Profile 2 vs Profile 1: 100 x (P2_t / P1_t - 1)
+        df$`Factor (P2 / P1)`          <- round(P$factor, 3)
+        df$`Change (%)`                <- round(100 * (P$factor - 1), 1)
+        df$`Ratio Variation (%)`       <- round(P$ratio_cv, 1)
+        df$`Minimum Percent Change`    <- round(100 * (P$ratio_min - 1), 1)
+        df$`Maximum Percent Change`    <- round(100 * (P$ratio_max - 1), 1)
+      } else if (type == "reordered") {
+        df$`Matched Mean % Difference`  <- round(P$reorder_pdiff, 1)
+        df$`In-order Mean % Difference` <- round(P$pdiff_mean, 1)
+        df$`Samples Moved`           <- P$n_moved
+        df$`Max Positions Moved`     <- P$max_move
+        df$`Sample # Moves (P1→P2)` <- P$reorder_map
+      }
       DT::datatable(df, selection = "single", rownames = FALSE,
-                    options = list(pageLength = 10, scrollX = TRUE,
-                                   dom = "rtip",
-                                   order = list(list(score_idx, "desc")),
-                                   language = list(zeroRecords = zero_msg))) |>
-        DT::formatRound(columns = num_cols, digits = 3)
+                          class = "compact stripe hover",
+                          options = list(paging = FALSE, scrollX = TRUE,
+                                         scrollY = "260px", scrollCollapse = TRUE,
+                                         dom = "rt", ordering = FALSE,
+                                         language = list(zeroRecords = "No pairs to show")))
     })
 
     output$pair_overlay <- plotly::renderPlotly({
-      pr <- pair_results()
-      validate(need(!is.null(pr), "Run a comparison."))
+      validate(need(!is.null(pair_screen()), "Load a dataset with at least 2 profiles."))
+      P <- pair_view()
       sel <- input$pair_table_rows_selected
-      validate(need(length(sel) == 1, "Select a row in the table to overlay."))
-      pair <- pr$table[sel, ]
+      validate(need(length(sel) == 1 && sel <= nrow(P), "Select a row in the table to overlay."))
+      pair <- P[sel, ]
+      type <- input$pair_analysis %||% "duplicate"
       obj  <- profile_obj()
       a <- obj$matrix[pair$id1, ]
       b <- obj$matrix[pair$id2, ]
+      by_sample <- identical(input$overlay_axis, "sample")
+      x <- if (by_sample) seq_along(obj$times) else obj$times
+      hover <- sprintf("Sample %d<br>Time %s", seq_along(obj$times), format(obj$times))
 
-      y_label <- "Concentration"
-      if (identical(pr$spec$overlay, "normalised")) {
-        # Normalise each profile by its own Cmax for shape comparison
-        a_max <- suppressWarnings(max(a, na.rm = TRUE))
-        b_max <- suppressWarnings(max(b, na.rm = TRUE))
-        if (is.finite(a_max) && a_max > 0) a <- a / a_max
-        if (is.finite(b_max) && b_max > 0) b <- b / b_max
-        y_label <- "Concentration / Cmax"
+      p <- plotly::plot_ly() |>
+        plotly::add_trace(x = x, y = a, name = pair$id1, text = hover,
+                          hovertemplate = "%{text}<br>Conc %{y}",
+                          type = "scatter", mode = "lines+markers") |>
+        plotly::add_trace(x = x, y = b, name = pair$id2, text = hover,
+                          hovertemplate = "%{text}<br>Conc %{y}",
+                          type = "scatter", mode = "lines+markers")
+
+      dash <- list(dash = "dash", color = "grey")
+      if (type %in% c("dilution", "overspike")) {
+        p <- plotly::add_trace(p, x = x, y = pair$factor * a, type = "scatter", mode = "lines",
+                               name = sprintf("%.3f × %s", pair$factor, pair$id1), line = dash)
+        sub <- sprintf("Factor %.3f (%+.1f%%); per-sample change %+.1f%% to %+.1f%%",
+                       pair$factor, 100 * (pair$factor - 1),
+                       100 * (pair$ratio_min - 1), 100 * (pair$ratio_max - 1))
+      } else if (type == "reordered") {
+        ok <- which(!is.na(a) & !is.na(b) & a > 0 & b > 0)
+        oa <- ok[order(a[ok])]; ob <- ok[order(b[ok])]
+        fit <- rep(NA_real_, length(a)); fit[ob] <- a[oa]
+        src <- rep(NA_integer_, length(a)); src[ob] <- oa
+        p <- plotly::add_trace(p, x = x, y = fit, name = sprintf("%s samples, matched order", pair$id1),
+                               text = sprintf("%s sample %d", pair$id1, src),
+                               hovertemplate = "%{text}<br>Conc %{y}",
+                               type = "scatter", mode = "lines+markers", line = dash,
+                               marker = list(symbol = "circle-open", color = "grey"))
+        sub <- sprintf("Matched mean %% difference %.1f; in order %.1f; %d samples moved",
+                       pair$reorder_pdiff, pair$pdiff_mean, pair$n_moved)
+      } else {
+        sub <- sprintf("Similarity %.3f; mean %% difference %.1f; max %% difference %.1f", pair$similarity, pair$pdiff_mean, pair$pdiff_max)
       }
-
-      df <- data.frame(
-        Time = rep(obj$times, 2),
-        Concentration = c(a, b),
-        Profile = rep(c(pair$id1, pair$id2), each = length(obj$times))
-      )
-      score_val <- pair[[pr$spec$score]]
-      plotly::plot_ly(df, x = ~Time, y = ~Concentration, color = ~Profile,
-                      type = "scatter", mode = "lines+markers") |>
-        plotly::layout(
-          title = sprintf("%s  \u2014  %s vs %s  (score %.2f)",
-                          pr$spec$label, pair$id1, pair$id2,
-                          score_val %||% NA_real_),
-          xaxis = list(title = "Time"),
-          yaxis = list(title = y_label)
-        )
-    })
-
-    # =========================================================================
-    # Tab: Distribution Checks
-    # =========================================================================
-
-    output$cv_plot <- plotly::renderPlotly({
-      d <- filtered_data()
-      cv <- tryCatch(
-        compute_within_subject_cv(d, metric = input$cv_metric %||% "Cmax"),
-        error = function(e) NULL
-      )
-      validate(need(!is.null(cv) && nrow(cv) > 0,
-                    "Within-subject CV requires a Treatment column with multiple periods."))
-      plotly::plot_ly(cv, x = ~CV_within_pct, type = "histogram",
-                      marker = list(color = "#3182ce")) |>
-        plotly::layout(title = sprintf("Within-Subject CV (%%) \u2014 %s",
-                                        input$cv_metric %||% "Cmax"),
-                       xaxis = list(title = "Within-subject CV (%)"),
-                       yaxis = list(title = "Subjects"))
-    })
-
-    output$tmax_plot <- plotly::renderPlotly({
-      d <- filtered_data()
-      tm <- tryCatch(compute_tmax_distribution(d), error = function(e) NULL)
-      validate(need(!is.null(tm) && nrow(tm) > 0, "Tmax could not be computed."))
-      plotly::plot_ly(tm, x = ~Tmax, type = "histogram",
-                      marker = list(color = "#ed8936")) |>
-        plotly::layout(title = "Tmax Distribution",
-                       xaxis = list(title = "Tmax"),
-                       yaxis = list(title = "Subject-periods"))
+      ttl <- sprintf("%s: %s vs %s<br><sup>%s</sup>", PAIR_COMPARISONS[[type]], pair$id1, pair$id2, sub)
+      p <- plotly::config(p, displaylogo = FALSE,
+                          modeBarButtonsToRemove = c("lasso2d", "select2d", "autoScale2d",
+                                                     "hoverClosestCartesian", "hoverCompareCartesian",
+                                                     "toggleSpikelines"))
+      plotly::layout(p, title = list(text = ttl, font = list(size = 13), x = 0, xanchor = "left"),
+                     margin = list(t = 48, b = 40, l = 55, r = 10),
+                     legend = list(orientation = "h", x = 0, y = -0.18, font = list(size = 11)),
+                     xaxis = if (by_sample) list(title = "Sample #", dtick = 1) else list(title = "Time"),
+                     yaxis = list(title = "Concentration"))
     })
 
     # =========================================================================
     # Tab: Trend Analysis (cumulative BE evolution)
     # =========================================================================
 
-    # Compute per-subject-per-period PK parameter table from conc-time data.
-    # Returns a long-format frame with columns: subject, treatment, period,
-    # Cmax, AUC0t.
-    trend_pk_table <- reactive({
-      d <- filtered_data()
-      validate(need("Treatment" %in% names(d),
-                    "Trend analysis requires a Treatment column (Test/Reference)."))
-      grp_cols <- c("Subject", "Treatment")
-      if ("Period" %in% names(d)) grp_cols <- c(grp_cols, "Period")
-
-      d <- d[!is.na(d$Concentration) & !is.na(d$Time), , drop = FALSE]
-
-      pk <- d |>
-        dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols))) |>
-        dplyr::arrange(Time, .by_group = TRUE) |>
-        dplyr::summarise(
-          Cmax  = max(Concentration, na.rm = TRUE),
-          AUC0t = {
-            t <- Time; c <- Concentration
-            ok <- is.finite(t) & is.finite(c)
-            t <- t[ok]; c <- c[ok]
-            if (length(t) < 2) NA_real_
-            else sum(diff(t) * (head(c, -1) + tail(c, -1)) / 2)
-          },
-          .groups = "drop"
-        ) |>
-        as.data.frame()
-
-      pk$Cmax[!is.finite(pk$Cmax)]   <- NA_real_
-      pk$AUC0t[!is.finite(pk$AUC0t)] <- NA_real_
-
-      # Standardise treatment labels for downstream cumulative function
-      pk$Treatment <- ifelse(pk$Treatment %in% c("T", "Test", "test"),  "Test",
-                      ifelse(pk$Treatment %in% c("R", "Reference", "reference"),
-                             "Reference", as.character(pk$Treatment)))
-      # Standard column names expected by prepare_cumulative_data
-      names(pk)[names(pk) == "Subject"]   <- "subject"
-      names(pk)[names(pk) == "Treatment"] <- "treatment"
-      if ("Period" %in% names(pk))
-        names(pk)[names(pk) == "Period"] <- "period"
+    # PK table of the BE run (after the run's exclusions / missing-data
+    # handling), columns lower-cased for the cumulative BE functions.
+    be_pk <- reactive({
+      bi <- be_inputs()
+      req(bi)
+      validate(need(!identical(bi$design, "parallel"),
+                    "Cumulative/subgroup BE is not available for parallel designs."))
+      pk <- prepare_cumulative_data(as.data.frame(bi$data))
+      validate(need(!is.null(pk) && nrow(pk) > 0, "No PK data from the BE analysis."))
       pk
     })
 
-    trend_results <- reactiveVal(NULL)
+    # PK parameters analysed in the BE run (log-ratio parameters only)
+    be_param_choices <- reactive({
+      bi <- be_inputs()
+      req(bi)
+      sel <- bi$config$selected_pk_params %||% c("Cmax", "AUC0t", "AUC0inf")
+      ch <- setdiff(intersect(sel, names(bi$data)), "Tmax")
+      if (length(ch) == 0) ch <- intersect(c("Cmax", "AUC0t", "AUC0inf"), names(bi$data))
+      ch
+    })
 
-    observeEvent(input$run_trend, {
-      pk <- tryCatch(trend_pk_table(), error = function(e) {
-        showNotification(paste("Trend setup failed:", e$message), type = "error")
-        NULL
-      })
-      req(pk)
-      param <- input$trend_parameter %||% "Cmax"
-      validate(need(param %in% names(pk),
-                    sprintf("Parameter %s could not be computed from the data.", param)))
+    output$trend_param_ui <- renderUI({
+      ch <- be_param_choices()
+      selectInput(ns("trend_parameter"), "PK parameter", choices = ch, selected = ch[1])
+    })
+    output$sg_param_ui <- renderUI({
+      ch <- be_param_choices()
+      selectInput(ns("sg_parameter"), "PK parameter", choices = ch, selected = ch[1])
+    })
+
+    # Read-only summary of the Analysis Setup settings used
+    setup_summary_ui <- function(param) {
+      bi <- be_inputs()
+      req(bi)
+      cfg <- bi$config
+      d <- setup_be_defaults(cfg, param)
+      model_lbl <- switch(d$anova_method,
+                          fixed = "Fixed effects", nlme = "Mixed (nlme)",
+                          satterthwaite = "Mixed (Satterthwaite)", d$anova_method)
+      grp <- if (isTRUE(cfg$include_group)) {
+        if (isTRUE(cfg$include_group_treatment_in_model)) "Group + Group\u00d7Treatment" else "Group"
+      } else "None"
+      tags$div(style = "font-size: 12px; color: #4a5568; margin-bottom: 8px;",
+               strong("Analysis Setup: "),
+               sprintf("ABE \u00b7 %s \u00b7 Group term: %s \u00b7 %s%% CI",
+                       model_lbl, grp, format(round(d$ci_level, 2))))
+    }
+    output$trend_setup_ui <- renderUI(setup_summary_ui(input$trend_parameter %||% "Cmax"))
+    output$sg_setup_ui    <- renderUI(setup_summary_ui(input$sg_parameter %||% "Cmax"))
+
+    # Limits default to the Setup values for the selected parameter (editable)
+    observeEvent(list(be_inputs(), input$trend_parameter), {
+      req(be_inputs())
+      d <- setup_be_defaults(be_inputs()$config, input$trend_parameter %||% "Cmax")
+      updateNumericInput(session, "trend_be_lower", value = d$lower)
+      updateNumericInput(session, "trend_be_upper", value = d$upper)
+    })
+    observeEvent(list(be_inputs(), input$sg_parameter), {
+      req(be_inputs())
+      d <- setup_be_defaults(be_inputs()$config, input$sg_parameter %||% "Cmax")
+      updateNumericInput(session, "sg_be_lower", value = d$lower)
+      updateNumericInput(session, "sg_be_upper", value = d$upper)
+    })
+
+    # Computed automatically whenever the data or settings change
+    trend_results <- reactive({
+      pk <- be_pk()
+      req(input$trend_parameter)
+      param <- input$trend_parameter
+      validate(need(param %in% names(pk) || paste0("ln", param) %in% names(pk),
+                    sprintf("Parameter %s is not in the BE data.", param)))
+      d <- setup_be_defaults(be_inputs()$config, param)
+      be_lo <- input$trend_be_lower
+      be_hi <- input$trend_be_upper
+      validate(need(is.numeric(be_lo) && is.numeric(be_hi) && !is.na(be_lo) && !is.na(be_hi) &&
+                      be_lo > 0 && be_hi > be_lo, "Enter valid BE limits."))
 
       subjects <- sort(unique(pk$subject))
       order_mode <- input$trend_order_mode %||% "id"
@@ -392,11 +324,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
         "custom" = {
           raw <- strsplit(input$trend_custom_order %||% "", "[,\\s]+")[[1]]
           raw <- trimws(raw); raw <- raw[nzchar(raw)]
-          # Try to coerce to numeric if subjects are numeric
-          if (is.numeric(subjects) || all(grepl("^-?\\d+$", as.character(subjects)))) {
-            raw_num <- suppressWarnings(as.numeric(raw))
-            raw <- raw_num
-          }
+          if (is.numeric(subjects)) raw <- suppressWarnings(as.numeric(raw))
           keep <- raw[raw %in% subjects]
           if (length(keep) < 2) subjects else keep
         },
@@ -404,15 +332,14 @@ anomaly_detection_server <- function(id, uploaded_data) {
       )
 
       withProgress(message = "Running cumulative BE analysis...", value = 0.1, {
-        be_lo <- (input$trend_be_lower %||% 80) / 100
-        be_hi <- (input$trend_be_upper %||% 125) / 100
         prog <- tryCatch(
           perform_progressive_be_analysis(
             data = pk,
             parameter = param,
             subject_order = ordered,
-            anova_method = "fixed",
-            be_limits = c(be_lo, be_hi)
+            anova_method = d$anova_method,
+            be_limits = c(be_lo, be_hi) / 100,
+            anova_args = d$anova_args
           ),
           error = function(e) {
             showNotification(paste("Cumulative analysis failed:", e$message),
@@ -420,21 +347,32 @@ anomaly_detection_server <- function(id, uploaded_data) {
             NULL
           }
         )
-        trend_results(list(progress = prog, parameter = param,
-                           be_limits = c(be_lo * 100, be_hi * 100),
-                           order = ordered))
+        list(progress = prog, parameter = param,
+             be_limits = c(be_lo, be_hi), ci_level = d$ci_level,
+             order = ordered)
       })
     })
 
+    trend_results_d <- debounce(trend_results, 600)
+
+    output$trend_caption <- renderUI({
+      req(be_inputs())
+      ci <- setup_be_defaults(be_inputs()$config, input$trend_parameter %||% "Cmax")$ci_level
+      helpText(sprintf("Blue line: cumulative point estimate. Black lines: %s%% CI. Red dashed: BE limits.",
+                       format(round(ci, 2))))
+    })
+
     output$trend_plot <- plotly::renderPlotly({
-      tr <- trend_results()
-      validate(need(!is.null(tr) && !is.null(tr$progress) && nrow(tr$progress) > 0,
-                    "Run cumulative analysis to view the trend plot."))
+      tr <- trend_results_d()
+      validate(need(!is.null(tr$progress) && nrow(tr$progress) > 0 &&
+                      any(tr$progress$analysis_successful),
+                    "Cumulative analysis could not be computed for this dataset."))
       p <- create_cumulative_plot(
         cumulative_data = tr$progress,
         parameter = tr$parameter,
         be_limits = tr$be_limits / 100,
-        interactive = TRUE
+        interactive = TRUE,
+        ci_level = tr$ci_level
       )
       plotly::ggplotly(p)
     })
@@ -445,8 +383,8 @@ anomaly_detection_server <- function(id, uploaded_data) {
 
     # Dynamic UI: subject multi-select for exclusion mode
     output$sg_exclude_ui <- renderUI({
-      pk <- tryCatch(trend_pk_table(), error = function(e) NULL)
-      if (is.null(pk)) return(helpText("Load data first."))
+      pk <- tryCatch(be_pk(), error = function(e) conditionMessage(e))
+      if (is.character(pk)) return(helpText(pk))
       subjects <- sort(unique(pk$subject))
       selectizeInput(ns("sg_exclude_subjects"),
                      "Subjects to exclude",
@@ -459,7 +397,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
     # Dynamic UI: one text input per subgroup
     output$sg_groups_ui <- renderUI({
       n   <- max(1L, min(6L, as.integer(input$sg_n_groups %||% 2L)))
-      pk  <- tryCatch(trend_pk_table(), error = function(e) NULL)
+      pk  <- tryCatch(be_pk(), error = function(e) NULL)
       hint <- if (!is.null(pk)) paste(sort(unique(pk$subject)), collapse = ", ") else ""
       lapply(seq_len(n), function(i) {
         textInput(ns(paste0("sg_subjects_", i)),
@@ -490,15 +428,16 @@ anomaly_detection_server <- function(id, uploaded_data) {
     }
 
     observeEvent(input$run_subgroup_abe, {
-      pk <- tryCatch(trend_pk_table(), error = function(e) {
+      pk <- tryCatch(be_pk(), error = function(e) {
         showNotification(paste("Data error:", e$message), type = "error")
         NULL
       })
       req(pk)
 
       param    <- input$sg_parameter %||% "Cmax"
-      sg_lo    <- (input$sg_be_lower %||% 80)  / 100
-      sg_hi    <- (input$sg_be_upper %||% 125) / 100
+      sg_def   <- setup_be_defaults(be_inputs()$config, param)
+      sg_lo    <- (input$sg_be_lower %||% sg_def$lower) / 100
+      sg_hi    <- (input$sg_be_upper %||% sg_def$upper) / 100
       log_param <- paste0("ln", param)
 
       if (!log_param %in% names(pk)) {
@@ -534,7 +473,7 @@ anomaly_detection_server <- function(id, uploaded_data) {
             PE_pct     = NA_real_,
             CI_lower   = NA_real_,
             CI_upper   = NA_real_,
-            BE_limits  = sprintf("[%.0f%%, %.0f%%]", sg_lo * 100, sg_hi * 100),
+            BE_limits  = sprintf("[%.2f%%, %.2f%%]", sg_lo * 100, sg_hi * 100),
             Pass       = NA_character_,
             stringsAsFactors = FALSE
           )
@@ -546,7 +485,9 @@ anomaly_detection_server <- function(id, uploaded_data) {
 
           subset_pk <- pk[pk$subject %in% spec$subjects, , drop = FALSE]
           res <- tryCatch(
-            perform_subset_be_analysis(subset_pk, log_param, anova_method = "fixed"),
+            perform_subset_be_analysis(subset_pk, log_param,
+                                       anova_method = sg_def$anova_method,
+                                       anova_args = sg_def$anova_args),
             error = function(e) NULL
           )
 
@@ -555,9 +496,8 @@ anomaly_detection_server <- function(id, uploaded_data) {
             return(base_row)
           }
 
-          pass <- isTRUE(!is.na(res$ci_lower) && !is.na(res$ci_upper) &&
-                         res$ci_lower >= sg_lo * 100 &&
-                         res$ci_upper <= sg_hi * 100)
+          pass <- isTRUE(be_within_limits(res$ci_lower, res$ci_upper,
+                                          sg_lo * 100, sg_hi * 100))
 
           base_row$PE_pct   <- res$point_estimate
           base_row$CI_lower <- res$ci_lower
@@ -598,11 +538,11 @@ anomaly_detection_server <- function(id, uploaded_data) {
         sprintf("anomaly_detection_pairwise_%s.csv", format(Sys.Date(), "%Y%m%d"))
       },
       content = function(file) {
-        res <- pair_results()
-        if (is.null(res)) {
+        P <- pair_screen()
+        if (is.null(P)) {
           write.csv(data.frame(Note = "No results yet"), file, row.names = FALSE)
         } else {
-          write.csv(res$table, file, row.names = FALSE)
+          write.csv(P, file, row.names = FALSE)
         }
       }
     )

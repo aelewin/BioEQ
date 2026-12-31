@@ -515,6 +515,7 @@ clear_downstream_analysis <- function() {
   values$anova_results <- NULL
   values$be_results <- NULL
   values$analysis_config <- NULL
+  values$be_inputs <- NULL
   values$carryover_results <- NULL
   values$pk_parameter_info <- NULL
   values$columns_mapped <- FALSE

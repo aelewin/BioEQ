@@ -122,8 +122,17 @@ print_analysis_header <- function(config, data, design_info = NULL) {
   )
   cat(sprintf("  NCA         AUC %s . lambda_z %s\n", auc_label, lambda_label))
 
-  cat(sprintf("  Method      %s . %s\n",
-              config$be_analysis_type %||% "ABE", .bioeq_anova_model_label(config$anova_model)))
+  is_parallel <- grepl("parallel", tolower(paste(design_label, config$study_design %||% "")))
+  model_label <- if (is_parallel && exists("parallel_model_label", mode = "function")) {
+    has_grp <- !is.null(data) && exists("parallel_has_groups", mode = "function") &&
+      parallel_has_groups(data)
+    use_grp <- has_grp && isTRUE(config$include_group)
+    parallel_model_label(use_grp, use_grp && isTRUE(config$include_group_treatment_in_model),
+                         isTRUE(config$welch_correction))
+  } else {
+    .bioeq_anova_model_label(config$anova_model)
+  }
+  cat(sprintf("  Method      %s . %s\n", config$be_analysis_type %||% "ABE", model_label))
   cat(thin_rule, "\n", sep = "")
 
   invisible(NULL)
@@ -194,7 +203,8 @@ print_be_analysis_summary <- function(result, elapsed_sec = NULL, config = NULL,
 
   cat("  RESULTS\n")
   cat(sprintf("  %-12s %4s %8s %19s %19s  %s\n",
-              "Parameter", "N", "PE%", "90% CI", "Limits", "Verdict"))
+              "Parameter", "N", "PE%",
+              sprintf("%g%% CI", round(ci_list[[1]]$confidence_level %||% 90, 2)), "Limits", "Verdict"))
 
   footnotes <- character(0)
   be_count <- 0L
@@ -231,7 +241,7 @@ print_be_analysis_summary <- function(result, elapsed_sec = NULL, config = NULL,
     # run mixing fixed + expanded/scaled rows needs the reader to know which
     # is which, so the annotation earns its keep exactly when it's not "fixed".
     if (!is.na(lim_type) && lim_type != "fixed") {
-      lim_str <- paste0(lim_str, " (", lim_type, ")")
+      lim_str <- paste0(lim_str, " (", if (lim_type == "nti") "NTI" else lim_type, ")")
     }
 
     if (is.null(first_cv)) {

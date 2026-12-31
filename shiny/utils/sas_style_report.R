@@ -46,8 +46,14 @@
   if (is.null(x) || length(x) == 0) return("\u2014")
   x <- suppressWarnings(as.numeric(x))
   if (is.na(x) || !is.finite(x)) return("\u2014")
-  if (x < 0.0001) return("&lt;.0001")
+  if (x < 0.0001) return("<.0001")
   formatC(x, format = "f", digits = 4)
+}
+# Degrees of freedom: integer when whole, else 2 decimals (Satterthwaite)
+.fmt_df <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  if (length(x) == 0 || is.na(x)) return("\u2014")
+  if (abs(x - round(x)) < 1e-8) .fmt_int(x) else .fmt_num(x, 2)
 }
 .html_escape <- function(s) {
   if (is.null(s)) return("")
@@ -331,7 +337,8 @@
 
   try_engine <- function(eng) {
     if (is.null(eng)) return(NULL)
-    for (key in c(param, base)) {
+    # Log-scale result first: the BE CI is computed on ln(PK)
+    for (key in unique(c(paste0("ln", base), param, base))) {
       cand <- eng[[key]]
       if (!is.null(cand) && is.null(cand$error)) return(cand)
     }
@@ -472,19 +479,20 @@
   if (is.null(gt) || is.null(gt$f) || is.na(gt$f)) return("")
   tab <- data.frame(
     Source = "Group x Treatment",
-    `DF (num, den)` = sprintf("%s, %s", .fmt_int(gt$df1), .fmt_int(gt$df2)),
+    `DF (num, den)` = sprintf("%s, %s", .fmt_df(gt$df1), .fmt_df(gt$df2)),
     `Type III SS` = .fmt_num(gt$ss, 6),
     `Mean Square` = .fmt_num(gt$ms, 6),
     `F Value` = .fmt_num(gt$f, 2),
-    `Pr > F` = .fmt_p(gt$p),
+    `Pr > F` = paste0(.fmt_p(gt$p), if (isTRUE(gt$p < 0.10)) " (p < 0.10)" else ""),
     check.names = FALSE, stringsAsFactors = FALSE
   )
+  excluded <- gt$groups_excluded %||% character(0)
   paste0(
-    "<p class='sas-note'><strong>Not used to determine bioequivalence.</strong> ",
-    "Per ICH M13A's final guideline, Group x Treatment is excluded from the model ",
-    "that determines BE (it would bias the treatment effect); reported here only ",
-    "as a supportive check for heterogeneity of the treatment effect across groups. ",
-    "Tested against the ", .html_escape(gt$error_term %||% "Residual"), " mean square.</p>",
+    "<p class='sas-note'>From a model including Group x Treatment; does not change the BE result. ",
+    "Tested against the ", .html_escape(gt$error_term %||% "Residual"), ".",
+    if (length(excluded) > 0) sprintf(" Group(s) %s excluded (only one treatment).",
+                                      .html_escape(paste(excluded, collapse = ", "))) else "",
+    "</p>",
     .df_to_html(tab)
   )
 }
@@ -580,6 +588,18 @@
 # real analysis engine's own per-parameter results (see .resolve_param_result
 # above), not an independent refit.
 # ---------------------------------------------------------------------------
+# Terms of the BE model actually fitted, for the Full ANOVA heading.
+.anova_model_terms <- function(be_results) {
+  res <- be_results$anova_results$anova_results
+  if (length(res) == 0) res <- be_results$scaled_anova$anova_results
+  pr <- Find(function(r) !is.null(r$model), res)
+  vars <- tryCatch(all.vars(stats::formula(pr$model)), error = function(e) character(0))
+  if (!"grp" %in% vars) return("ln(PK) = Sequence + Subject(Sequence) + Period + Treatment")
+  paste0("ln(PK) = Group + Sequence + Group x Sequence + Subject(Group x Sequence) + ",
+         "Period(Group) + Treatment",
+         if (isTRUE(pr$interaction_in_model)) " + Group x Treatment" else "")
+}
+
 .section_full_anova <- function(sd, pk_cols, be_results) {
   primary_pk <- intersect(c("Cmax", "AUC0t", "AUClast", "AUC0inf"), pk_cols)
   if (length(primary_pk) == 0) primary_pk <- pk_cols[1]
@@ -670,7 +690,7 @@
       if (!is.na(sR)) s2R <- sR^2
       if (!is.na(sT)) s2T <- sT^2
       n_wR <- pr$n_wR %||% NA; n_wT <- pr$n_wT %||% NA
-      src <- "ABEL (replicateBE)"
+      src <- if (identical(pr$abel_engine, "BioEQ")) "ABEL (BioEQ)" else "ABEL (replicateBE)"
     } else if (!is.null(pr$s2_wR)) {
       # RSABE's own Reference-only ANOVA (compute_reference_anova_variance()).
       # Test-arm variance (s2_wT) IS populated here for a full replicate design
@@ -698,7 +718,8 @@
       # is already shown elsewhere in the report, under "Coeff Var" in the
       # Model Summary table - unlabeled by arm, which is the honest framing.)
       rep_info <- tryCatch(
-        compute_replicate_intra_subject_variability(pr$model, is_log_scale = TRUE),
+        compute_replicate_intra_subject_variability(pr$model, is_log_scale = TRUE,
+                                                    data = pr$variability_data, y_col = pr$parameter),
         error = function(e) NULL)
       if (!is.null(rep_info)) {
         s2R <- rep_info$s2_wR; s2T <- rep_info$s2_wT
@@ -771,7 +792,10 @@
     add("ABEL-eligible Parameters",
         paste(ac$abel_eligible_params %||% character(0), collapse = ", "))
   }
-  add("ANOVA Model", switch(ac$anova_model %||% "fixed",
+  if (is_parallel) add("Statistical Model", be_results$parallel_model$label)
+  if (is_parallel && isTRUE(be_results$parallel_model$assess_interaction))
+    add("Group x Treatment Interaction Test", "Supportive")
+  if (!is_parallel) add("ANOVA Model", switch(ac$anova_model %||% "fixed",
                              "fixed" = "Fixed Effects (lm)",
                              "nlme" = "Mixed Effects — nlme (REML)",
                              "satterthwaite" = "Mixed Effects — Satterthwaite DF",
@@ -796,8 +820,18 @@
   alpha_cfg <- ac$alpha_level %||% 0.05
   add("Alpha / Confidence Level",
       sprintf("%.3f (%.0f%% CI)", alpha_cfg, (1 - 2 * alpha_cfg) * 100))
-  add("Acceptance Limits (default)",
-      sprintf("%.2f%% – %.2f%%", ac$be_lower %||% 80, ac$be_upper %||% 125))
+  lp <- ac$be_limits_per_param
+  if (identical(analysis_type, "ABE") && !is.null(lp)) {
+    fmt_lim <- function(l) sprintf("%.2f%% – %.2f%%", as.numeric(l$lower %||% 80),
+                                   as.numeric(l$upper %||% 125))
+    add("Acceptance Limits", sprintf("AUC %s; Cmax %s", fmt_lim(lp$AUC), fmt_lim(lp$Cmax)))
+    if (isTRUE(ac$nti))
+      add("Narrow Therapeutic Index",
+          if (isTRUE(ac$nti_cmax)) "AUC and Cmax 90.00% – 111.11%" else "AUC 90.00% – 111.11%")
+  } else {
+    add("Acceptance Limits (default)",
+        sprintf("%.2f%% – %.2f%%", ac$be_lower %||% 80, ac$be_upper %||% 125))
+  }
 
   if (length(rows) == 0) return("")
   df <- as.data.frame(do.call(rbind, rows), stringsAsFactors = FALSE)
@@ -806,10 +840,10 @@
 }
 
 # ---------------------------------------------------------------------------
-# Statistical Method — parallel-group two-sample t-test
-# (crossover designs get their ANOVA from sections 3/4 below; a parallel
-# design has no Sequence/Period/Subject(Sequence) structure, so those
-# sections render empty — this is the appropriate substitute.)
+# Statistical Method — parallel-group design
+# Two-sample t-test, or (with groups) the ln(PK) = Group + Treatment
+# [+ Group x Treatment] model from be_parallel(); plus the supportive
+# Group x Treatment test and descriptive statistics by group when present.
 # ---------------------------------------------------------------------------
 .section_parallel_ttest <- function(be_results) {
   ci_results <- be_results$confidence_intervals
@@ -836,13 +870,95 @@
   tab <- do.call(rbind, rows)
   colnames(tab) <- c("Parameter", "Method", "N (Test)", "N (Reference)",
                      "t Statistic", "DF", "P-value")
+
+  detail <- vapply(names(stats_results), function(p) {
+    .render_parallel_group_detail(stats_results[[p]], .display_param(p))
+  }, character(1))
+
   paste0(
     .df_to_html(tab),
-    "<p class='sas-note'>Bioequivalence for parallel-group designs is assessed via a ",
-    "two-sample t-test on log-transformed data (Welch approximation used for unequal ",
-    "variances where selected). Point estimate and confidence interval are shown in the ",
-    "Bioequivalence Conclusion below.</p>"
+    "<p class='sas-note'>Analysis on log-transformed data. Point estimate and ",
+    "confidence interval are shown in the Bioequivalence Conclusion below.</p>",
+    paste(detail, collapse = "")
   )
+}
+
+# Per-parameter detail for a parallel study with groups.
+.render_parallel_group_detail <- function(st, label) {
+  if (is.null(st)) return("")
+  gm <- st$group_model
+  out <- character(0)
+
+  if (!is.null(gm)) {
+    t3 <- gm$type3
+    t3_tab <- data.frame(
+      Source = t3$Source,
+      DF = vapply(t3$DF, .fmt_df, ""),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    if (!gm$welch) {
+      t3_tab$`Type III SS` <- vapply(t3$SS, .fmt_num, "", digits = 6)
+      t3_tab$`Mean Square` <- vapply(t3$MS, .fmt_num, "", digits = 6)
+    }
+    t3_tab$`Den DF` <- vapply(t3$DenDF, .fmt_df, "")
+    t3_tab$`F Value` <- vapply(t3$F, .fmt_num, "", digits = 2)
+    t3_tab$`Pr > F` <- vapply(t3$p, .fmt_p, "")
+    if (!gm$welch) {
+      t3_tab <- rbind(t3_tab, data.frame(
+        Source = "Residual", DF = .fmt_df(gm$residual$df),
+        `Type III SS` = .fmt_num(gm$residual$ss, 6), `Mean Square` = .fmt_num(gm$residual$ms, 6),
+        `Den DF` = "", `F Value` = "", `Pr > F` = "",
+        check.names = FALSE, stringsAsFactors = FALSE))
+    }
+    resid_note <- if (gm$welch) sprintf(
+      "<p class='sas-note'>Residual variance: Reference %s, Test %s (REML).</p>",
+      .fmt_num(gm$residual$variance_R, 6), .fmt_num(gm$residual$variance_T, 6)) else ""
+
+    lsm <- gm$lsmeans
+    dif <- gm$difference
+    ci_pct <- sprintf("%.0f%%", dif$level * 100)
+    lsm_tab <- data.frame(
+      Treatment = lsm$Treatment,
+      LSMean = vapply(lsm$lsmean, .fmt_num, "", digits = 6),
+      `Std Error` = vapply(lsm$se, .fmt_num, "", digits = 6),
+      DF = vapply(lsm$df, .fmt_df, ""),
+      Lower = vapply(lsm$lower, .fmt_num, "", digits = 6),
+      Upper = vapply(lsm$upper, .fmt_num, "", digits = 6),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    names(lsm_tab)[5:6] <- paste(ci_pct, c("Lower", "Upper"))
+    dif_tab <- data.frame(
+      Difference = "T - R",
+      Estimate = .fmt_num(dif$estimate, 6), `Std Error` = .fmt_num(dif$se, 6),
+      DF = .fmt_df(dif$df), `t Value` = .fmt_num(dif$t, 4), `Pr > |t|` = .fmt_p(dif$p),
+      Lower = .fmt_num(dif$lower, 6), Upper = .fmt_num(dif$upper, 6),
+      check.names = FALSE, stringsAsFactors = FALSE)
+    names(dif_tab)[7:8] <- paste(ci_pct, c("Lower", "Upper"))
+
+    out <- c(out,
+      sprintf("<h3>%s &mdash; %s</h3>", .html_escape(label), .html_escape(st$method)),
+      if (length(gm$notes) > 0) paste0("<p class='sas-note'>",
+        .html_escape(paste(gm$notes, collapse = " ")), "</p>") else "",
+      "<h4>Type III Tests of Fixed Effects</h4>", .df_to_html(t3_tab), resid_note,
+      "<h4>Least Squares Means (ln scale)</h4>", .df_to_html(lsm_tab), .df_to_html(dif_tab),
+      if (isTRUE(gm$interaction))
+        "<p class='sas-note'>T - R is averaged with equal weight across groups.</p>" else "")
+  }
+
+  gt_html <- .render_group_treatment_real(st)
+  gs <- st$group_summary
+  if (nzchar(gt_html) || !is.null(gs)) {
+    if (is.null(gm)) out <- c(out, sprintf("<h3>%s</h3>", .html_escape(label)))
+    if (nzchar(gt_html)) out <- c(out, "<h4>Group x Treatment Interaction &mdash; Supportive Analysis</h4>", gt_html)
+    if (!is.null(gs) && nrow(gs) > 0) {
+      gs_tab <- data.frame(
+        Group = gs$Group, `N (Test)` = gs$n_T, `N (Reference)` = gs$n_R,
+        `Geometric Mean (Test)` = vapply(gs$gm_T, .fmt_num, "", digits = 4),
+        `Geometric Mean (Reference)` = vapply(gs$gm_R, .fmt_num, "", digits = 4),
+        `T/R (%)` = vapply(gs$ratio_pct, .fmt_num, "", digits = 2),
+        check.names = FALSE, stringsAsFactors = FALSE)
+      out <- c(out, "<h4>Descriptive Statistics by Group</h4>", .df_to_html(gs_tab))
+    }
+  }
+  paste(out, collapse = "")
 }
 
 # ---------------------------------------------------------------------------
@@ -876,9 +992,21 @@
       "    abel_eligible_params = c(%s)",
       paste(sprintf("\"%s\"", ac$abel_eligible_params %||% "Cmax"), collapse = ", ")))
   }
+  if (identical(analysis_type, "ABE") && !is.null(ac$be_limits_per_param)) {
+    lp <- ac$be_limits_per_param
+    lim_code <- function(l) sprintf("list(lower = %s, upper = %s, type = \"%s\")",
+                                    format(as.numeric(l$lower %||% 80)), format(as.numeric(l$upper %||% 125)),
+                                    l$type %||% "fixed")
+    extra_params <- c(extra_params, sprintf(
+      "    be_limits_per_param = list(Cmax = %s, AUC = %s)", lim_code(lp$Cmax), lim_code(lp$AUC)))
+  }
   if (is_parallel) {
+    pm <- be_results$parallel_model
     extra_params <- c(extra_params,
-                       sprintf("    welch_correction = %s", isTRUE(ac$welch_correction)))
+                       sprintf("    welch_correction = %s", isTRUE(ac$welch_correction)),
+                       sprintf("    group_options = list(include_group = %s, interaction_in_model = %s, assess_interaction = %s)",
+                               isTRUE(pm$include_group), isTRUE(pm$interaction_in_model),
+                               isTRUE(pm$assess_interaction)))
   } else {
     extra_params <- c(extra_params, sprintf("    anova_model   = \"%s\"",
                                              ac$anova_model %||% "fixed"))
@@ -907,6 +1035,19 @@
   )
 }
 
+# PowerTOST design code from the periods/sequences in the data behind the
+# ABE model (NA when it can't be determined).
+.powertost_design <- function(pr_eng) {
+  vd <- pr_eng$variability_data
+  if (is.null(vd) || !all(c("prd", "seq") %in% names(vd))) return(NA_character_)
+  np <- length(unique(vd$prd)); ns <- length(unique(vd$seq))
+  switch(as.character(np),
+         "2" = if (ns == 4) "2x4x2" else "2x2x2",
+         "3" = if (ns == 3) "2x3x3" else "2x2x3",
+         "4" = if (ns == 4) "2x4x4" else "2x2x4",
+         NA_character_)
+}
+
 # ---------------------------------------------------------------------------
 # Section 6: Final BE summary (SAS-style normal-scale results table)
 # ---------------------------------------------------------------------------
@@ -920,6 +1061,9 @@
 
   has_powertost <- requireNamespace("PowerTOST", quietly = TRUE)
   design_code <- be_results$design %||% ""
+  is_abe <- !((be_results$analysis_type %||% "ABE") %in% c("ABEL", "RSABE"))
+  is_parallel <- identical(design_code, "parallel") || !is.null(be_results$statistical_results)
+  cv_header <- "Intra CV% \u2013 Ref"
 
   rows <- list()
   for (p in params) {
@@ -930,7 +1074,7 @@
     pe <- ci$point_estimate
     lo <- ci$ci_lower; hi <- ci$ci_upper
     log_diff <- ci$log_difference %||% (if (!is.null(pe)) log(pe / 100) else NA)
-    se_diff  <- ci$treatment_se %||% NA
+    se_diff  <- ci$standard_error %||% ci$treatment_se %||% NA
     df_val   <- ci$degrees_freedom %||% NA
     cv_wr    <- ci$cv_wr %||% NA
     pr_intra <- if (!is.null(anova_data)) anova_data[[p]] else NULL
@@ -950,7 +1094,13 @@
     geo_test <- NA_real_; geo_ref <- NA_real_
     pr_eng <- .resolve_param_result(be_results, p)
     lsm <- pr_eng$lsmeans_result
-    if (!is.null(lsm)) {
+    if (is_parallel) {
+      # Parallel: LS means of ln(PK) from the BE model (t-test or Group model)
+      ls_test <- ci$lsmean_test_log %||% NA_real_
+      ls_ref  <- ci$lsmean_ref_log %||% NA_real_
+      geo_test <- exp(ls_test); geo_ref <- exp(ls_ref)
+      if (is.na(df_val)) df_val <- ci$df %||% NA
+    } else if (!is.null(lsm)) {
       ls_test <- lsm$lsmean_test_log; ls_ref <- lsm$lsmean_ref_log
       geo_test <- lsm$lsmean_test_geo; geo_ref <- lsm$lsmean_ref_geo
       if (is.na(df_val)) df_val <- pr_eng$residual_df %||% lsm$df_ref %||% NA
@@ -958,20 +1108,34 @@
 
     # Power calc via PowerTOST (post-hoc, given observed CV and ratio)
     power_pct <- NA_real_
-    if (has_powertost && !is.na(cv_wr) && !is.na(pe) && !is.na(n_val)) {
-      pt_design <- if (grepl("2x2x4", design_code)) "2x2x4"
-                   else if (grepl("2x2x3", design_code)) "2x2x3"
-                   else if (grepl("parallel", design_code, ignore.case = TRUE)) "parallel"
-                   else "2x2x2"
-      power_pct <- tryCatch({
-        100 * PowerTOST::power.TOST(
+    if (is_abe || is.na(cv_wr)) {
+      # ABE (and ABEL parameters not selected for scaling): power uses the residual CV of the BE model (within-subject for
+      # crossover/replicate, total for parallel) and the design's periods and
+      # sequences. CV column: CVwR (replicate), within-subject CV (2x2x2) or
+      # total CV (parallel).
+      mse_be <- if (is_parallel) ci$mse_total %||% NA else ci$mse %||% pr_eng$residual_mse %||% NA
+      cv_model <- if (!is.na(mse_be) && mse_be > 0) 100 * sqrt(exp(mse_be) - 1) else NA_real_
+      pt_design <- if (is_parallel) "parallel" else .powertost_design(pr_eng)
+      rep_info <- if (is_parallel) NULL else tryCatch(
+        compute_replicate_intra_subject_variability(
+          pr_eng$model, is_log_scale = TRUE,
+          data = pr_eng$variability_data, y_col = pr_eng$parameter),
+        error = function(e) NULL)
+      if (!is.null(rep_info)) {
+        cv_wr <- rep_info$cv_wR
+      } else {
+        cv_wr <- cv_model
+        cv_header <- if (is_parallel) "CV% (total)" else "Intra CV%"
+      }
+      if (has_powertost && !is.na(cv_model) && !is.na(pe) && !is.na(n_val) && !is.na(pt_design)) {
+        power_pct <- tryCatch(100 * PowerTOST::power.TOST(
           alpha = alpha, theta1 = be_lo / 100, theta2 = be_hi / 100,
-          theta0 = pe / 100, CV = cv_wr / 100,
-          n = as.integer(n_val), design = pt_design,
-          robust = TRUE
-        )
-      }, error = function(e) NA_real_)
+          theta0 = pe / 100, CV = cv_model / 100,
+          n = as.integer(n_val), design = pt_design, robust = TRUE),
+          error = function(e) NA_real_)
+      }
     }
+    # Scaled parameters (ABEL/RSABE): no power column value.
 
     rows[[length(rows) + 1]] <- data.frame(
       PK_Parameter   = disp,
@@ -997,9 +1161,10 @@
   tab <- do.call(rbind, rows)
   colnames(tab) <- c("PK Parameter", "LSM Test", "LSM Ref", "S.E.(Diff)",
                      "GeoLSMean Test", "GeoLSMean Ref", "DF",
-                     "Ratio (%)", "90% CI Lower", "90% CI Upper",
-                     "Power (%)", "Intra CV% \u2013 Ref",
+                     "Ratio (%)", sprintf("%g%% CI %s", round((1 - 2 * alpha) * 100, 2), c("Lower", "Upper")),
+                     "Power (%)", cv_header,
                      "Lower Limit", "Upper Limit", "Bioequivalence")
+  if (all(tab[["Power (%)"]] == "\u2014")) tab[["Power (%)"]] <- NULL
   .df_to_html(tab)
 }
 
@@ -1012,7 +1177,7 @@ generate_sas_style_html_report <- function(be_results,
                                            output_file,
                                            data_type = NULL) {
   alpha <- analysis_config$alpha_level %||% 0.05
-  ci_pct <- round((1 - alpha * 2) * 100)
+  ci_pct <- round((1 - alpha * 2) * 100, 2)
   ci_label <- paste0(ci_pct, "% CI")
   design <- be_results$design %||% analysis_config$detected_design %||% "Unknown"
   method <- be_results$be_method %||% be_results$analysis_method %||%
@@ -1059,7 +1224,8 @@ generate_sas_style_html_report <- function(be_results,
   # Sourced entirely from the real analysis engine's own per-parameter
   # results (same as the interactive ANOVA Results tab) — see
   # .resolve_param_result() / .section_full_anova() above.
-  full_anova_block <- .section_full_anova(sd, pk_cols, be_results)
+  # Parallel: the model actually used is reported in the parallel section.
+  full_anova_block <- if (is_parallel_run) "" else .section_full_anova(sd, pk_cols, be_results)
 
   # ── Section 4: Intra-subject variability ──────────────────────────────────
   # Not applicable to parallel designs: there is no within-subject repeated
@@ -1070,6 +1236,16 @@ generate_sas_style_html_report <- function(be_results,
 
   # ── Section 5: Final BE summary ───────────────────────────────────────────
   be_block <- .section_be_summary(be_results, sd, alpha)
+
+  oa <- be_results$outlier_analysis
+  outlier_block <- if (is.null(oa)) "" else paste0(
+    "<p class='sas-note'>replicateBE, studentized residuals of the Reference model, fence ",
+    format(oa$fence), " &times; IQR. CVwR without Outliers excludes the listed subjects. ",
+    "Recalculated Limits use that CVwR; CI, GMR and BE apply them to the point estimate and CI from all data.</p>",
+    .df_to_html(outlier_summary_table(oa)),
+    "<p class='sas-note'><b>Results without Outlying Subjects.</b> Same model and settings, ",
+    "refitted without the subjects listed for each parameter. Limits use the CVwR of the retained data.</p>",
+    .df_to_html(outlier_excluded_table(oa)))
 
   # ── Reproducible Analysis Summary ─────────────────────────────────────────
   code_block <- .section_reproducible_code(analysis_config, be_results, ran_nca)
@@ -1137,13 +1313,12 @@ generate_sas_style_html_report <- function(be_results,
       desc_treat_per) else "",
 
     if (nzchar(parallel_block)) paste0(
-      "<h2 class='sas-section'>3. Statistical Method &mdash; Two-Sample t-test</h2>",
+      "<h2 class='sas-section'>3. Statistical Method</h2>",
       parallel_block) else "",
 
     if (nzchar(full_anova_block)) paste0(
       "<h2 class='sas-section'>3. Full ANOVA &mdash; Log-transformed Data</h2>",
-      "<p class='sas-note'>Model: ln(PK) = Sequence + Subject(Sequence) + ",
-      "Period + Treatment. Same Type III SS engine as the interactive ",
+      "<p class='sas-note'>Model: ", .anova_model_terms(be_results), ". Same Type III SS engine as the interactive ",
       "ANOVA Results tab (emmeans-based; matches SAS PROC GLM).</p>",
       full_anova_block) else "",
 
@@ -1154,6 +1329,10 @@ generate_sas_style_html_report <- function(be_results,
     if (nzchar(be_block)) paste0(
       "<h2 class='sas-section'>5. Bioequivalence Conclusion &mdash; Normal-scale Results of Log-transformed Data</h2>",
       be_block) else "",
+
+    if (nzchar(outlier_block)) paste0(
+      "<h2 class='sas-section'>Outlier Detection Summary</h2>",
+      outlier_block) else "",
 
     if (nzchar(code_block)) paste0(
       "<h2 class='sas-section'>6. Reproducible Analysis Summary</h2>",

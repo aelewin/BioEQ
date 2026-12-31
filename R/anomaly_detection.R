@@ -5,10 +5,10 @@
 # time profile matrices (rows = subject-period, cols = nominal time).
 #
 # References:
-#   - Fuglsang A. (SaToWIB linear regression method for BE fraud detection)
-#   - Lin LI (1989). A concordance correlation coefficient. Biometrics.
-#   - FDA. f2 similarity factor (dissolution guidance, applied here to PK).
-#   - 2024 ISPR paper (validated fraud-detection methods)
+#   - Fuglsang A. Detection of data manipulation in bioequivalence trials.
+#     Eur J Pharm Sci (2021), PMID 33053409 (pairwise profile similarity ranking)
+#   - Schuetz H. Data Manipulation in Bioequivalence. BE Working Group,
+#     Brussels, 29 Nov 2023 (most/least similar profiles, dilution slopes)
 
 # =============================================================================
 # Profile preparation
@@ -76,6 +76,8 @@ prepare_profile_matrix <- function(data,
 # Internal helpers
 # =============================================================================
 
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
 # Iterate every unordered pair (i < j); returns indices as two integer vectors
 .pair_indices <- function(n) {
   if (n < 2) return(list(i = integer(0), j = integer(0)))
@@ -83,370 +85,148 @@ prepare_profile_matrix <- function(data,
   list(i = ij[, 1], j = ij[, 2])
 }
 
-# Build a long-format pair data frame skeleton from a matrix
-.pair_skeleton <- function(M) {
-  ids <- rownames(M)
-  pi  <- .pair_indices(nrow(M))
-  data.frame(
-    id1 = ids[pi$i],
-    id2 = ids[pi$j],
-    stringsAsFactors = FALSE
-  )
-}
-
-# Pairwise complete observations between two vectors
-.complete <- function(a, b) {
-  ok <- is.finite(a) & is.finite(b)
-  list(a = a[ok], b = b[ok], n = sum(ok))
-}
-
 # =============================================================================
-# Section 2a: Time-aligned pairwise metrics
-# =============================================================================
-
-#' SaToWIB linear regression (Fuglsang)
-#'
-#' For each pair (A, B) fits B ~ A (and A ~ B), reports slope, r-squared,
-#' and the mismatch (1 - r^2). Catches duplication and proportional-scaling
-#' patterns simultaneously.
-pairwise_satowib <- function(M) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  slope <- r2 <- numeric(length(pi$i))
-  for (k in seq_along(pi$i)) {
-    cc <- .complete(M[pi$i[k], ], M[pi$j[k], ])
-    if (cc$n < 3 || sd(cc$a) == 0 || sd(cc$b) == 0) {
-      slope[k] <- NA_real_; r2[k] <- NA_real_; next
-    }
-    fit <- stats::lm(cc$b ~ cc$a)
-    slope[k] <- unname(stats::coef(fit)[2])
-    r2[k]    <- summary(fit)$r.squared
-  }
-  out$slope    <- slope
-  out$r2       <- r2
-  out$residual <- 1 - r2
-  out
-}
-
-#' Lin's Concordance Correlation Coefficient
-pairwise_ccc <- function(M) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  ccc <- numeric(length(pi$i))
-  for (k in seq_along(pi$i)) {
-    cc <- .complete(M[pi$i[k], ], M[pi$j[k], ])
-    if (cc$n < 3) { ccc[k] <- NA_real_; next }
-    mx <- mean(cc$a); my <- mean(cc$b)
-    sx <- stats::var(cc$a); sy <- stats::var(cc$b)
-    sxy <- stats::cov(cc$a, cc$b)
-    denom <- sx + sy + (mx - my)^2
-    ccc[k] <- if (denom > 0) 2 * sxy / denom else NA_real_
-  }
-  out$ccc <- ccc
-  out
-}
-
-#' f2 similarity factor
-pairwise_f2 <- function(M) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  f2  <- numeric(length(pi$i))
-  for (k in seq_along(pi$i)) {
-    cc <- .complete(M[pi$i[k], ], M[pi$j[k], ])
-    if (cc$n < 1) { f2[k] <- NA_real_; next }
-    msd <- mean((cc$a - cc$b)^2)
-    f2[k] <- 50 * log10(100 / sqrt(1 + msd))
-  }
-  out$f2 <- f2
-  out
-}
-
-# =============================================================================
-# Section 2c: Shape-only metrics
-# =============================================================================
-
-.normalize_rows <- function(M, by = c("cmax", "auc")) {
-  by <- match.arg(by)
-  apply(M, 1, function(r) {
-    if (by == "cmax") {
-      mx <- suppressWarnings(max(r, na.rm = TRUE))
-      if (is.finite(mx) && mx > 0) r / mx else r
-    } else { # AUC by linear trapezoid using positional spacing
-      r / max(sum(abs(r), na.rm = TRUE), .Machine$double.eps)
-    }
-  }) |> t()
-}
-
-#' Pearson correlation on Cmax-normalised profiles (shape-only)
-pairwise_pearson_shape <- function(M, normalize_by = c("cmax", "auc")) {
-  Mn <- .normalize_rows(M, by = match.arg(normalize_by))
-  .pair_corr(Mn, method = "pearson", colname = "shape_pearson")
-}
-
-.pair_corr <- function(M, method, colname) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  rho <- numeric(length(pi$i))
-  for (k in seq_along(pi$i)) {
-    cc <- .complete(M[pi$i[k], ], M[pi$j[k], ])
-    if (cc$n < 3) { rho[k] <- NA_real_; next }
-    rho[k] <- suppressWarnings(stats::cor(cc$a, cc$b, method = method))
-  }
-  out[[colname]] <- rho
-  out
-}
-
-#' Pearson correlation on first differences (local slopes)
-pairwise_derivative <- function(M) {
-  D <- t(apply(M, 1, diff))
-  if (is.null(dim(D))) D <- matrix(D, nrow = nrow(M))
-  rownames(D) <- rownames(M)
-  .pair_corr(D, method = "pearson", colname = "derivative_pearson")
-}
-
-# =============================================================================
-# Section 2b: Time-flexible methods (DTW + cross-correlation)
-# =============================================================================
-
-#' Dynamic Time Warping distance with optimal lag detection
-#'
-#' Uses the `dtw` package if available; falls back to NA otherwise. Optimal lag
-#' is recovered from cross-correlation alignment so callers can flag pattern 1c.
-pairwise_dtw <- function(M) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  dist_aligned <- lag_opt <- numeric(length(pi$i))
-  has_dtw <- requireNamespace("dtw", quietly = TRUE)
-  for (k in seq_along(pi$i)) {
-    a <- M[pi$i[k], ]; b <- M[pi$j[k], ]
-    cc <- .complete(a, b)
-    if (cc$n < 4) { dist_aligned[k] <- NA_real_; lag_opt[k] <- NA_real_; next }
-    if (has_dtw) {
-      d <- tryCatch(
-        dtw::dtw(cc$a, cc$b, distance.only = TRUE)$normalizedDistance,
-        error = function(e) NA_real_
-      )
-      dist_aligned[k] <- d
-    } else {
-      dist_aligned[k] <- sqrt(mean((cc$a - cc$b)^2))
-    }
-    if (stats::sd(cc$a) == 0 || stats::sd(cc$b) == 0) {
-      lag_opt[k] <- NA_real_
-    } else {
-      lag_opt[k] <- tryCatch({
-        cf <- suppressWarnings(stats::ccf(cc$a, cc$b, plot = FALSE,
-                                           lag.max = max(1, floor(cc$n / 2))))
-        as.numeric(cf$lag[which.max(abs(cf$acf))])
-      }, error = function(e) NA_real_)
-    }
-  }
-  out$dtw_distance <- dist_aligned
-  out$dtw_lag      <- lag_opt
-  out
-}
-
-#' Peak cross-correlation, corresponding lag, and post-shift agreement.
-#'
-#' For each pair we find the lag that maximises |corr|, then we *apply* that
-#' lag and measure how well the two aligned sub-vectors agree (Pearson r^2).
-#' Cross-correlation alone only measures shape similarity at a lag — many
-#' normal PK profiles peak together at lag ±1. The post-shift r^2 is the
-#' direct test for a time-shifted COPY: a true shifted duplicate gives r^2 ~ 1
-#' on the aligned overlap; a coincidental shape match gives r^2 << 1.
-pairwise_crosscorr <- function(M) {
-  out <- .pair_skeleton(M)
-  pi  <- .pair_indices(nrow(M))
-  peak <- lag <- shift_r2 <- numeric(length(pi$i))
-  for (k in seq_along(pi$i)) {
-    cc <- .complete(M[pi$i[k], ], M[pi$j[k], ])
-    if (cc$n < 4 || stats::sd(cc$a) == 0 || stats::sd(cc$b) == 0) {
-      peak[k] <- NA_real_; lag[k] <- NA_real_; shift_r2[k] <- NA_real_; next
-    }
-    res <- tryCatch({
-      cf  <- suppressWarnings(stats::ccf(cc$a, cc$b, plot = FALSE,
-                                          lag.max = max(1, floor(cc$n / 2))))
-      idx <- which.max(abs(cf$acf))
-      list(peak = as.numeric(cf$acf[idx]), lag = as.numeric(cf$lag[idx]))
-    }, error = function(e) list(peak = NA_real_, lag = NA_real_))
-    peak[k] <- res$peak
-    lag[k]  <- res$lag
-
-    # Post-shift agreement: align b to a using the optimal lag, then compute
-    # r^2 on the overlapping segment. ccf convention is corr(a[t], b[t+lag]):
-    # at lag L we compare a[1..n-|L|] with b[1+|L|..n] for L<0 and
-    # a[|L|+1..n] with b[1..n-|L|] for L>0 — i.e. drop |L| values from
-    # whichever end aligns the two series.
-    L <- res$lag
-    if (is.finite(L) && abs(L) >= 1 && (cc$n - abs(L)) >= 4) {
-      if (L < 0) { x <- cc$a[seq_len(cc$n - abs(L))]; y <- cc$b[(abs(L) + 1):cc$n] }
-      else       { x <- cc$a[(L + 1):cc$n];           y <- cc$b[seq_len(cc$n - L)] }
-      shift_r2[k] <- tryCatch({
-        if (stats::sd(x) == 0 || stats::sd(y) == 0) NA_real_
-        else suppressWarnings(stats::cor(x, y))^2
-      }, error = function(e) NA_real_)
-    } else {
-      shift_r2[k] <- NA_real_
-    }
-  }
-  out$xcorr_peak <- peak
-  out$xcorr_lag  <- lag
-  out$shift_r2   <- shift_r2
-  out
-}
-
-
-`%||%` <- function(a, b) if (is.null(a)) b else a
-
-# =============================================================================
-# Section 9b: Focused pair batteries (one per fraud pattern)
+# Pair comparisons: duplicate, dilution, over-spike, reordered samples
 # =============================================================================
 #
-# Each battery runs only the metrics that detect a specific kind of profile
-# re-use, computes a single suspicion score in [0,1] (1 = most suspicious),
-# and returns the ranked pair table. Keep these separate from
-# aggregate_pair_ranks so each analysis has cutoffs tuned to its pattern.
+# Every pair of profiles is compared sample by sample at corresponding nominal
+# sampling times, using points where both concentrations are > 0. All measures
+# use the concentrations as measured (no transformation). Each comparison type
+# is ranked on its own. Profile 1 (A) is the profile evaluated; Profile 2 (B)
+# the candidate created from it.
+#
+#   Duplicate          Profile similarity = 1 - duplicate CV, where each
+#                      matched sample pair gives a relative difference
+#                      d_t = (B_t - A_t) / ((A_t + B_t) / 2) and the profile's
+#                      duplicate CV = sqrt(sum(d_t^2) / (2n)) (precision estimated
+#                      from duplicate pairs). 1 = identical; every sample weighted
+#                      equally; floored at 0. Ranked high to low.
+#                      Per-sample % difference = 100 x |d_t|; mean and maximum
+#                      reported.
+#   Dilution           B = f x A with f < 1 (same factor for every sample)
+#   Over-spike         B = f x A with f > 1
+#                      r_t = B_t / A_t; f = mean(r_t);
+#                      score = CV of r_t (%) (0 = constant ratio); low to high.
+#                      Each pair is oriented by its median ratio (< 1 dilution,
+#                      > 1 over-spike).
+#   Reordered samples  each sample of A is matched to one sample of B regardless
+#                      of order (smallest with smallest, ...); score = mean
+#                      per-sample % difference of the matched samples; low to high.
 
+PAIR_COMPARISONS <- c(duplicate = "Duplicate", dilution = "Dilution",
+                      overspike = "Over-spike", reordered = "Reordered samples")
 
-#' Overlapping-duplicate battery
+PAIR_SCORE_COL <- c(duplicate = "similarity", dilution = "ratio_cv",
+                    overspike = "ratio_cv", reordered = "reorder_pdiff")
+
+# TRUE = higher score is the closer match (ranked high to low)
+PAIR_SCORE_DESC <- c(duplicate = TRUE, dilution = FALSE, overspike = FALSE, reordered = FALSE)
+
+#' Score every pair of profiles for all comparison types
 #'
-#' Detects literal / near-literal re-use. Sorted by Lin's CCC — the single
-#' most direct measure of profile-level agreement (shape + scale). f2, slope,
-#' and r² are included as supporting columns.
-run_overlap_battery <- function(M) {
-  base <- .pair_skeleton(M)
-  base <- merge(base, pairwise_ccc(M),     by = c("id1", "id2"))
-  base <- merge(base, pairwise_f2(M),      by = c("id1", "id2"))
-  base <- merge(base, pairwise_satowib(M), by = c("id1", "id2"))
-  base[order(-base$ccc, na.last = TRUE), , drop = FALSE]
-}
-
-#' Scaled-duplicate battery (dilution / concentration)
-#'
-#' Profiles whose values are a proportional rescaling of each other. Sorted by
-#' r² of the SaToWIB linear regression — the cleanest line fit wins. No gating
-#' on slope, so exact duplicates (slope = 1) appear alongside scaled copies.
-#' Inspect the slope column to distinguish: slope ≈ 1 = exact dup, slope ≠ 1
-#' = scaled copy.
-run_scaled_battery <- function(M) {
-  base <- .pair_skeleton(M)
-  base <- merge(base, pairwise_satowib(M), by = c("id1", "id2"))
-  base$scale_score <- base$r2
-  base[order(-base$scale_score, na.last = TRUE), , drop = FALSE]
-}
-
-#' Time-shifted duplicate battery
-#'
-#' Detects profiles that are an actual COPY of another, time-shifted. The key
-#' test is post-shift agreement: at the optimal lag, the two aligned vectors
-#' must match almost exactly (r^2 -> 1). High xcorr_peak alone is not enough,
-#' because many normal PK profiles share the same rise/fall shape and produce
-#' high correlations at lag ±1 by coincidence.
-#'
-#' Gates (on the cross-correlation columns, unchanged):
-#'   - |xcorr_lag|  >= 1   (best alignment is NOT at zero shift)
-#'   - xcorr_peak   > 0    (positive correlation at that lag)
-#'   - shift_r2     >= 0.90 (post-alignment values truly agree)
-#' Sorted by shift_r2 descending — the strongest aligned-copy match wins.
-#'
-#' dtw_distance/dtw_lag (pairwise_dtw()) are merged in as supporting evidence
-#' only — Dynamic Time Warping finds the best nonlinear alignment rather than
-#' a single integer lag, so a small dtw_distance corroborating a qualifying
-#' xcorr-based match is a stronger signal than either metric alone. They do
-#' not affect the gate above and are NA for the same 0 rows the gate excludes,
-#' since a table row only survives when its (gated) shift_r2 is non-NA.
-run_lag_battery <- function(M) {
-  base <- .pair_skeleton(M)
-  base <- merge(base, pairwise_crosscorr(M), by = c("id1", "id2"))
-  base <- merge(base, pairwise_dtw(M),       by = c("id1", "id2"))
-
-  valid <- !is.na(base$xcorr_lag) & abs(base$xcorr_lag) >= 1 &
-           !is.na(base$xcorr_peak) & base$xcorr_peak > 0 &
-           !is.na(base$shift_r2)  & base$shift_r2 >= 0.90
-  base$xcorr_peak[!valid] <- NA_real_
-  base$xcorr_lag[!valid]  <- NA_real_
-  base$shift_r2[!valid]   <- NA_real_
-  base[order(-base$shift_r2, na.last = TRUE), , drop = FALSE]
-}
-
-#' Dynamic-pattern battery
-#'
-#' Detects reuse of rise/fall dynamics independent of magnitude. Sorted by
-#' derivative_pearson — the Pearson correlation of first differences, which
-#' directly measures whether two profiles share the same direction and magnitude
-#' of change between timepoints. shape_pearson and ccc are included as
-#' supporting columns.
-run_dynamics_battery <- function(M) {
-  base <- .pair_skeleton(M)
-  base <- merge(base, pairwise_derivative(M),    by = c("id1", "id2"))
-  base <- merge(base, pairwise_pearson_shape(M), by = c("id1", "id2"))
-  base <- merge(base, pairwise_ccc(M),           by = c("id1", "id2"))
-  base[order(-base$derivative_pearson, na.last = TRUE), , drop = FALSE]
-}
-
-# =============================================================================
-# Section 7: Distributional / structural sanity checks
-# =============================================================================
-
-#' Within-subject CV of a chosen PK metric across periods
-#'
-#' Operates on either NCA results (per-subject AUC/Cmax) or raw conc-time data
-#' (will compute Cmax/AUC summaries per subject-period first).
-compute_within_subject_cv <- function(data,
-                                       subject_col = "Subject",
-                                       treatment_col = "Treatment",
-                                       metric = "Cmax") {
-  if (metric %in% names(data)) {
-    df <- data
-  } else {
-    # Compute per-subject-treatment Cmax / AUC0t from raw long data
-    if (!all(c("Time", "Concentration") %in% names(data))) {
-      stop("Data must contain Time and Concentration if metric is not present")
+#' @param M profile matrix (rows = subject-period profiles, cols = nominal times)
+#' @param subjects subject ID for each row of M
+#' @param min_points minimum number of common positive samples to score a pair
+run_pair_screen <- function(M, subjects, min_points = 5) {
+  ids <- rownames(M)
+  pi  <- .pair_indices(nrow(M))
+  n_pairs <- length(pi$i)
+  out <- data.frame(id1 = ids[pi$i], id2 = ids[pi$j],
+                    subject1 = as.character(subjects[pi$i]),
+                    subject2 = as.character(subjects[pi$j]),
+                    stringsAsFactors = FALSE)
+  out$pair_type <- ifelse(out$subject1 == out$subject2, "Same subject", "Between subjects")
+  num <- function() rep(NA_real_, n_pairs)
+  n_common <- integer(n_pairs)
+  similarity <- dup_cv <- pdiff_mean <- pdiff_max <- med_ratio <- reorder_pdiff <- num()
+  # ratio statistics in both directions: _ab = B / A, _ba = A / B
+  f_ab <- cv_ab <- min_ab <- max_ab <- f_ba <- cv_ba <- min_ba <- max_ba <- num()
+  n_moved <- max_move <- rep(NA_integer_, n_pairs)
+  reorder_map <- rep(NA_character_, n_pairs)
+  ratio_stats <- function(r) c(mean(r), 100 * stats::sd(r) / mean(r), min(r), max(r))
+  for (k in seq_len(n_pairs)) {
+    a <- M[pi$i[k], ]; b <- M[pi$j[k], ]
+    ok <- !is.na(a) & !is.na(b) & a > 0 & b > 0
+    n <- sum(ok); n_common[k] <- n
+    if (n < min_points) next
+    pos <- which(ok)
+    a <- a[ok]; b <- b[ok]
+    # Duplicate
+    rd <- (b - a) / ((a + b) / 2)          # per-sample relative difference
+    dup_cv[k] <- sqrt(sum(rd^2) / (2 * n))  # duplicate CV of the profile
+    similarity[k] <- max(0, 1 - dup_cv[k])
+    pdiff_mean[k] <- 100 * mean(abs(rd))
+    pdiff_max[k]  <- 100 * max(abs(rd))
+    # Dilution / over-spike: per-sample ratios
+    r <- b / a
+    med_ratio[k] <- stats::median(r)
+    x <- ratio_stats(r);     f_ab[k] <- x[1]; cv_ab[k] <- x[2]; min_ab[k] <- x[3]; max_ab[k] <- x[4]
+    x <- ratio_stats(1 / r); f_ba[k] <- x[1]; cv_ba[k] <- x[2]; min_ba[k] <- x[3]; max_ba[k] <- x[4]
+    # Reordered samples
+    oa <- order(a); ob <- order(b)
+    moved <- oa != ob
+    n_moved[k] <- sum(moved)
+    reorder_pdiff[k] <- mean(100 * abs(b[ob] - a[oa]) / ((a[oa] + b[ob]) / 2))
+    max_move[k] <- max(abs(oa - ob))
+    if (any(moved)) {
+      mv <- which(moved)
+      reorder_map[k] <- paste(sprintf("%d\u2192%d", pos[oa[mv]], pos[ob[mv]]), collapse = ", ")
     }
-    grp <- split(data, list(data[[subject_col]], data[[treatment_col]]),
-                 drop = TRUE)
-    df <- do.call(rbind, lapply(grp, function(g) {
-      g <- g[order(g$Time), ]
-      data.frame(
-        Subject   = unique(g[[subject_col]]),
-        Treatment = unique(g[[treatment_col]]),
-        Cmax  = max(g$Concentration, na.rm = TRUE),
-        AUC0t = sum(diff(g$Time) * (head(g$Concentration, -1) +
-                                       tail(g$Concentration, -1)) / 2,
-                    na.rm = TRUE),
-        stringsAsFactors = FALSE
-      )
-    }))
   }
-  res <- aggregate(df[[metric]],
-                   by = list(Subject = df[[subject_col]]),
-                   FUN = function(x) {
-                     if (length(x) < 2) return(NA_real_)
-                     sqrt(exp(stats::var(log(x[x > 0]))) - 1) * 100
-                   })
-  names(res)[2] <- "CV_within_pct"
-  res
+  out$n_common <- n_common
+  out$similarity <- similarity; out$dup_cv <- dup_cv; out$pdiff_mean <- pdiff_mean; out$pdiff_max <- pdiff_max
+  out$med_ratio <- med_ratio
+  out$f_ab <- f_ab; out$cv_ab <- cv_ab; out$min_ab <- min_ab; out$max_ab <- max_ab
+  out$f_ba <- f_ba; out$cv_ba <- cv_ba; out$min_ba <- min_ba; out$max_ba <- max_ba
+  out$reorder_pdiff <- reorder_pdiff; out$n_moved <- n_moved; out$max_move <- max_move
+  out$reorder_map <- reorder_map
+  out
 }
 
-#' Tmax distribution per subject-period
-compute_tmax_distribution <- function(data,
-                                       subject_col = "Subject",
-                                       treatment_col = "Treatment",
-                                       period_col = "Period",
-                                       time_col = "Time",
-                                       conc_col = "Concentration") {
-  if (!all(c(subject_col, time_col, conc_col) %in% names(data))) {
-    stop("Data must contain Subject, Time, and Concentration columns")
+#' Rank pairs for one comparison type
+#'
+#' @param P output of run_pair_screen()
+#' @param type one of names(PAIR_COMPARISONS)
+#' @param opts comparison-specific settings:
+#'   dilution:  max_factor (keep f <= this, e.g. 0.90)
+#'   overspike: min_factor (keep f >= this, e.g. 1.10)
+#'   reordered: min_moved      (minimum samples that change position)
+#'              max_move       (maximum positions any sample moves; NA = any)
+#' @return P with eligible rows only, Rank within pair type, sorted by Rank
+rank_pair_comparison <- function(P, type, opts = list()) {
+  type <- match.arg(type, names(PAIR_COMPARISONS))
+  if (type %in% c("dilution", "overspike")) {
+    # Orient each pair so Profile 2 = f x Profile 1 in the direction tested:
+    # median ratio B/A < 1 is a dilution of A, > 1 an over-spike of A.
+    flip <- !is.na(P$med_ratio) & (if (type == "dilution") P$med_ratio >= 1 else P$med_ratio <= 1)
+    P[flip, c("id1", "id2", "subject1", "subject2")] <- P[flip, c("id2", "id1", "subject2", "subject1")]
+    pick <- function(ab, ba) ifelse(flip, P[[ba]], P[[ab]])
+    P$factor        <- pick("f_ab", "f_ba")
+    P$ratio_cv      <- pick("cv_ab", "cv_ba")
+    P$ratio_min     <- pick("min_ab", "min_ba")
+    P$ratio_max     <- pick("max_ab", "max_ba")
+    P$reorder_map[flip] <- NA_character_
   }
-  by_cols <- intersect(c(subject_col, treatment_col, period_col), names(data))
-  grp <- split(data, lapply(by_cols, function(c) data[[c]]), drop = TRUE)
-  do.call(rbind, lapply(grp, function(g) {
-    g <- g[order(g[[time_col]]), ]
-    tmax <- g[[time_col]][which.max(g[[conc_col]])]
-    cmax <- max(g[[conc_col]], na.rm = TRUE)
-    data.frame(
-      setNames(lapply(by_cols, function(c) unique(g[[c]])[1]), by_cols),
-      Tmax = tmax, Cmax = cmax,
-      stringsAsFactors = FALSE
-    )
-  }))
+  score <- P[[PAIR_SCORE_COL[[type]]]]
+  keep <- !is.na(score)
+  if (type == "dilution") {
+    keep <- keep & P$factor <= (opts$max_factor %||% 1)
+  } else if (type == "overspike") {
+    keep <- keep & P$factor >= (opts$min_factor %||% 1)
+  } else if (type == "reordered") {
+    keep <- keep & P$n_moved >= (opts$min_moved %||% 2)
+    mm <- opts$max_move
+    if (!is.null(mm) && !is.na(mm)) keep <- keep & P$max_move <= mm
+  }
+  keep[is.na(keep)] <- FALSE
+  P <- P[keep, , drop = FALSE]
+  P$score <- P[[PAIR_SCORE_COL[[type]]]]
+  desc <- PAIR_SCORE_DESC[[type]]
+  key <- if (desc) -P$score else P$score
+  P$Rank <- NA_real_
+  for (ty in unique(P$pair_type)) {
+    idx <- which(P$pair_type == ty)
+    P$Rank[idx] <- rank(key[idx], ties.method = "min")
+  }
+  P[order(P$Rank, P$pair_type), , drop = FALSE]
 }

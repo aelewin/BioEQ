@@ -362,7 +362,9 @@ observe({
 output$settings_summary <- renderUI({
   
   study_design <- if (!is.null(input$study_design)) input$study_design else "auto"
-  confidence <- 90  # Fixed: 90% CI standard for BE (corresponds to alpha=0.05 two one-sided)
+  summary_alpha <- switch(input$be_analysis_type %||% "ABE",
+    RSABE = input$alpha_level_rsabe, ABEL = input$alpha_level_abel, input$alpha_level)
+  confidence <- round((1 - 2 * (summary_alpha %||% 0.05)) * 100, 2)  # two one-sided tests
   be_lower <- 80    # Standard ABE lower limit (%)
   be_upper <- 125   # Standard ABE upper limit (%)
   log_transform <- TRUE  # Log transformation always applied per regulatory requirements
@@ -537,6 +539,36 @@ output$debug_info <- renderUI({
   )
 })
 
+# ABE acceptance limits: narrow therapeutic index preset or per-parameter limits
+abe_nti_on <- reactive({
+  identical(input$be_analysis_type %||% "ABE", "ABE") && isTRUE(input$nti_enabled)
+})
+
+abe_limits_per_param <- reactive({
+  nti_lim <- list(lower = 90, upper = 111.11, type = "nti")
+  if (abe_nti_on()) {
+    list(
+      Cmax = if (isTRUE(input$nti_cmax)) nti_lim else list(lower = 80, upper = 125, type = "fixed"),
+      AUC  = nti_lim
+    )
+  } else {
+    list(
+      Cmax = list(lower = input$be_lower_cmax %||% 80, upper = input$be_upper_cmax %||% 125, type = "fixed"),
+      AUC  = list(lower = input$be_lower_auc  %||% 80, upper = input$be_upper_auc  %||% 125, type = "fixed")
+    )
+  }
+})
+
+output$abe_limits_text <- renderText({
+  lp <- abe_limits_per_param()
+  fmt <- function(l) sprintf("%.2f%% \u2013 %.2f%%", as.numeric(l$lower), as.numeric(l$upper))
+  if (identical(fmt(lp$Cmax), fmt(lp$AUC))) {
+    paste0(fmt(lp$AUC), " (all parameters)")
+  } else {
+    sprintf("AUC %s \u00b7 Cmax %s", fmt(lp$AUC), fmt(lp$Cmax))
+  }
+})
+
 # Analysis execution
 observeEvent(input$run_analysis, {
   req(values$uploaded_data)
@@ -576,7 +608,6 @@ observeEvent(input$run_analysis, {
     auc_method = input$auc_method %||% "mixed",
     lambda_z_method = input$lambda_z_method %||% "ttt",
     lambda_z_points = input$lambda_z_points %||% 3,
-    confidence_level = 90,  # Standard 90% CI for BE (alpha=0.05 two one-sided)
     alpha_level = {
       be_type <- input$be_analysis_type %||% "ABE"
       if (be_type == "RSABE") {
@@ -587,15 +618,18 @@ observeEvent(input$run_analysis, {
         input$alpha_level %||% 0.05
       }
     },
+    # Two one-sided tests at alpha give a 100(1 - 2 alpha)% confidence interval
+    confidence_level = 100 * (1 - 2 * (switch(input$be_analysis_type %||% "ABE",
+      RSABE = input$alpha_level_rsabe, ABEL = input$alpha_level_abel, input$alpha_level) %||% 0.05)),
     # BE limits: standard 80-125% (per-parameter overrides below for ABE)
     be_limits = list(lower = 80, upper = 125),
     be_lower = 80,
     be_upper = 125,
-    # Per-parameter BE limits (for ABE advanced options)
-    be_limits_per_param = list(
-      Cmax = list(lower = input$be_lower_cmax %||% 80, upper = input$be_upper_cmax %||% 125),
-      AUC  = list(lower = input$be_lower_auc  %||% 80, upper = input$be_upper_auc  %||% 125)
-    ),
+    # Narrow therapeutic index (ABE only): AUC 90.00-111.11%, Cmax optional
+    nti = abe_nti_on(),
+    nti_cmax = abe_nti_on() && isTRUE(input$nti_cmax),
+    # Per-parameter BE limits (ABE advanced options, or the NTI preset)
+    be_limits_per_param = abe_limits_per_param(),
     # RSABE method selection
     rsabe_method = input$rsabe_method %||% "fda_linearized",
     # ABEL: which PK parameters are evaluated for expanded limits (rest stay at 80–125%)
@@ -638,6 +672,7 @@ observeEvent(input$run_analysis, {
     # see R/simple_anova.R); there is no "random group" option.
     include_group = input$include_group %||% FALSE,
     include_group_treatment_interaction = input$include_group_treatment_interaction %||% FALSE,
+    include_group_treatment_in_model = input$include_group_treatment_in_model %||% FALSE,
     # Parallel Design Configuration
     welch_correction = as.logical(input$welch_correction_be %||% TRUE),
     # PK Parameter Selection for ANOVA
@@ -1081,7 +1116,8 @@ observeEvent(input$run_analysis, {
             analysis_config$random_effects,
             analysis_config$include_group,
             analysis_config$include_group_treatment_interaction,
-            alpha = anova_alpha
+            alpha = anova_alpha,
+            include_group_treatment_in_model = analysis_config$include_group_treatment_in_model
           )
           
           # Wrap results in expected structure for the UI
@@ -1333,11 +1369,7 @@ observeEvent(input$run_analysis, {
                         study_design, length(unique(be_data$Subject)), length(valid_params)), "DEBUG")
 
       # Use the new BE analysis routing system
-      be_analysis_result <- perform_be_analysis_by_type(
-        data = be_data,
-        analysis_type = analysis_config$be_analysis_type,
-        design = study_design,
-        params = list(
+      be_params <- list(
           alpha_level = alpha,
           be_limits = list(lower = be_limits[1] * 100, upper = be_limits[2] * 100),
           be_limits_per_param = analysis_config$be_limits_per_param,
@@ -1346,19 +1378,60 @@ observeEvent(input$run_analysis, {
           anova_model = analysis_config$anova_model,
           welch_correction = analysis_config$welch_correction,
           anova_results = anova_results$anova_results,  # Pass the ANOVA results
+          # Parallel design: Group / Group x Treatment options (see be_parallel())
+          group_options = list(
+            include_group        = isTRUE(analysis_config$include_group),
+            interaction_in_model = isTRUE(analysis_config$include_group_treatment_in_model),
+            assess_interaction   = isTRUE(analysis_config$include_group_treatment_interaction)
+          ),
           # ABEL-specific parameters
           abel_eligible_params = analysis_config$abel_eligible_params %||% c("Cmax"),
           abel_upper_cap = if (!is.null(input$abel_upper_cap)) input$abel_upper_cap else "50",
-          abel_adjust_tie = if (!is.null(input$abel_adjust_tie)) input$abel_adjust_tie else FALSE,
-          abel_outlier_analysis = if (!is.null(input$abel_outlier_analysis)) input$abel_outlier_analysis else FALSE,
-          abel_outlier_fence = if (!is.null(input$abel_outlier_fence)) input$abel_outlier_fence else 2,
           # RSABE-specific parameters
           rsabe_method = analysis_config$rsabe_method %||% "fda_linearized"
         )
+      be_analysis_result <- perform_be_analysis_by_type(
+        data = be_data,
+        analysis_type = analysis_config$be_analysis_type,
+        design = study_design,
+        params = be_params
       )
       
+      be_analysis_result$missing_periods <- find_missing_periods(values$uploaded_data)
+
+      # Outlier detection (replicate ABEL, no Group term): informational only
+      if (identical(analysis_config$be_analysis_type, "ABEL") &&
+          isTRUE(input$abel_outlier_analysis) &&
+          !isTRUE(analysis_config$include_group) &&
+          "Period" %in% names(be_data) && length(unique(be_data$Period)) > 2) {
+        fence <- input$abel_outlier_fence
+        oa <- detect_replicate_outliers(
+          be_data, valid_params, fence = if (isTRUE(is.finite(fence))) fence else 2)
+        be_analysis_result$outlier_analysis <- outlier_recalculated_assessment(
+          oa, be_analysis_result$confidence_intervals, analysis_config$abel_upper_cap,
+          analysis_config$abel_eligible_params %||% c("Cmax"))
+        be_analysis_result$outlier_analysis <- outlier_excluded_analysis(
+          be_analysis_result$outlier_analysis, be_data, study_design, be_params,
+          be_analysis_result, analysis_config$anova_model, analysis_config$random_effects)
+      }
+
       # Store the real BE analysis results and merge ANOVA results
       values$be_results <- be_analysis_result
+
+      # Inputs of this BE run, reused by Anomaly Detection (cumulative /
+      # subgroup BE on subject subsets with the same data and settings)
+      values$be_inputs <- list(data = be_data, design = study_design,
+                               params = valid_params, config = analysis_config)
+
+      # Parameters the parallel model could not analyse (e.g. Group x Treatment
+      # in the model with a group missing one treatment)
+      if (length(be_analysis_result$parameter_errors) > 0) {
+        showNotification(
+          paste(sprintf("%s: %s", names(be_analysis_result$parameter_errors),
+                        unlist(be_analysis_result$parameter_errors)), collapse = "\n"),
+          type = "error", duration = NULL
+        )
+      }
 
       # Preserve the BE-engine's own ANOVA/scaling output (RSABE ISC variance /
       # replicateBE Method A/B) BEFORE the simple-ANOVA overwrite below. The
@@ -1407,7 +1480,10 @@ observeEvent(input$run_analysis, {
           rt_data <- be_data
           rt_data$Treatment <- ifelse(rt_data$Treatment %in% c("Reference", "R"), "R",
                                 ifelse(rt_data$Treatment %in% c("Test", "T"), "T", rt_data$Treatment))
-          rv <- compute_reference_anova_variance(rt_data, first_param)
+          rv <- compute_reference_anova_variance(
+            rt_data, first_param,
+            include_group = isTRUE(analysis_config$include_group) &&
+                            identical(analysis_config$be_analysis_type %||% "ABE", "ABE"))
           if (!is.null(rv$cv_wR) && !is.na(rv$cv_wR)) list(ref = rv$cv_wR, test = rv$cv_wT) else NULL
         } else {
           NULL
@@ -1441,6 +1517,7 @@ observeEvent(input$run_analysis, {
       
       # Mark analysis as incomplete
       values$analysis_complete <- FALSE
+      values$be_inputs <- NULL
       
       showNotification(
         paste("BE Analysis Error:", e$message), 
@@ -1475,6 +1552,7 @@ observeEvent(input$run_analysis, {
     # Store minimal error results
     values$analysis_complete <- FALSE
     values$anova_results <- list(error = error_message)
+    values$be_inputs <- NULL
     values$be_results <- list(error = error_message)
     
     return()

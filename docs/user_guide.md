@@ -53,7 +53,7 @@ publishing — e.g. confirm report formats in §8 before repeating "PDF, Word" h
 > - Parallel group design
 >
 > ### Regulatory Standards
-> - FDA Guidance for Industry: Statistical Approaches to Establishing Bioequivalence
+> - FDA Guidance for Industry: Statistical Approaches to Establishing Bioequivalence (May 2026 final)
 > - EMA Guideline on the Investigation of Bioequivalence
 > - ICH M13A: Bioequivalence for Immediate-Release Solid Oral Dosage Forms
 
@@ -230,11 +230,14 @@ pAUC, missing-data handling (middle vs. terminal points), carryover detection (I
 Scope: the three analysis types — ABE, ABEL (Average BE with Expanding Limits), RSABE
 (Reference-Scaled ABE) — and what distinguishes them; for ABEL, the eligible-parameters checkbox
 and CVwR cap; for RSABE, the method choice; parallel-design handling.
+For ABE, the Narrow therapeutic index option: AUC limits 90.00–111.11% (EMA CPMP/EWP/QWP/1401/98
+Rev. 1 §4.1.9), Cmax optionally also 90.00–111.11% ("Also apply to Cmax"), otherwise 80.00–125.00%.
+Fixed-limit decisions compare the CI bounds rounded to two decimals (§4.1.8).
 
 ### 5.3 Step 3: ANOVA Configuration
 Scope: Fixed Effects vs. Mixed Effects model choice, random-effects/group-effects structure,
-primary vs. secondary PK parameter selection, alpha level, and the NTID (narrow therapeutic
-index) toggle — none of which the old guide covered at all.
+primary vs. secondary PK parameter selection, alpha level, and per-parameter limits (hidden
+when the Narrow therapeutic index option is on) — none of which the old guide covered at all.
 
 ---
 
@@ -301,19 +304,24 @@ to read a validation run's PASS/FAIL output.
 **No existing content** —
 
 ### 10.1 Data Selection
+Scope: the module opens after the BE analysis has been run (until then it shows "Upload Data and
+configure BE evaluation"). Pairwise screens use the uploaded, mapped concentration-time data as
+reported; there is no separate upload in the module.
 ### 10.2 Pairwise Comparison
-Scope: the four comparison batteries (Overlapping duplicates, Scaled duplicates, Time-shifted
-duplicates, Dynamic pattern match), what each metric means (Lin's CCC, FDA f2, SaToWIB
-regression, DTW distance/lag, cross-correlation), and the disclaimer that scores are diagnostic
-only, not proof of fabrication. Source material exists in this session's work — see
-`bioeq-dead-code-audit-2026-08` memory for the citations (Fuglsang, Lin 1989, FDA dissolution
-guidance) to draw from.
+Scope: the four comparison types (Duplicate, Dilution, Over-spike, Reordered samples), each
+ranked on its own score using concentrations as reported: Duplicate = profile similarity
+(1 − duplicate CV of the matched sample pairs) with mean / max % difference; Dilution and
+Over-spike = per-sample ratio P2 / P1 (factor, ratio variation CV, min / max % change);
+Reordered samples = results matched lowest to lowest regardless of time (matched vs in-order
+mean % difference, samples moved). Scores are diagnostic only, not proof of fabrication.
 ### 10.3 Trend Analysis
-### 10.4 Distribution Checks
-### 10.5 ISPR Comparison
+Scope: cumulative and subgroup / exclusion BE use the PK data of the BE run and ABE with the
+Analysis Setup ANOVA model, Group options and alpha (CI level). BE limits default to the Setup
+limits for the selected parameter and can be edited (e.g. to enter expanded limits).
+### 10.4 ISPR Comparison
 Note: this tab is a documented "Coming Soon" stub in the live UI — say so plainly rather than
 describing unbuilt functionality as if it works.
-### 10.6 Export
+### 10.5 Export
 
 ---
 

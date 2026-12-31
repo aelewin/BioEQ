@@ -50,6 +50,26 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       }
     })
     
+    # Outlier box plots written by replicateBE (one per parameter with an outlier)
+    output$outlier_boxplot_display <- renderUI({
+      oa <- be_results()$outlier_analysis
+      if (is.null(oa)) {
+        return(div(class = "alert alert-info text-center",
+          "Outlier detection was not run for this analysis."))
+      }
+      tagList(lapply(names(oa$parameters), function(nm) {
+        r <- oa$parameters[[nm]]
+        body <- if (!is.null(r$png)) {
+          tags$img(src = paste0("data:image/png;base64,", jsonlite::base64_enc(r$png)),
+                   style = "max-width: 720px; width: 100%;", alt = paste("Outlier box plot,", nm))
+        } else {
+          p(class = "text-muted", if (!is.null(r$error)) paste("Not available:", r$error)
+            else "No outliers detected; replicateBE draws no box plot.")
+        }
+        div(style = "text-align: center; margin-bottom: 20px;", h4(nm), body)
+      }))
+    })
+
     # Check if plots can be generated
     output$plots_available <- reactive({
       !is.null(be_results()) && !is.null(nca_results()) && !is.null(uploaded_data())
@@ -346,8 +366,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
           c("Cmax", "AUC0t", "AUC0inf")
         }
 
-        # Detect study design
-        study_design <- if (!is.null(config) && !is.null(config$study_design)) {
+        # Study design of the BE run (config$study_design may be "auto")
+        study_design <- if (!is.null(be_data$design)) {
+          be_data$design
+        } else if (!is.null(config) && !is.null(config$detected_design)) {
+          config$detected_design
+        } else if (!is.null(config) && !is.null(config$study_design)) {
           config$study_design
         } else {
           "2x2x2"  # Default assumption
@@ -392,14 +416,19 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             pk_data_source, nrow(pk_data), ncol(pk_data)), "DEBUG")
 
           # Setup cumulative analysis data using the new approach
+          # BE limits / CI level / ANOVA options from Analysis Setup
+          setup_def <- setup_be_defaults(config, selected_params[1])
           cumulative_setup <- generate_cumulative_be_plots(
             data = pk_data,
             parameters = selected_params,
             anova_method = anova_method,
-            be_limits = c(0.8, 1.25),
+            be_limits = c(setup_def$lower, setup_def$upper) / 100,
             interactive = TRUE,
             study_design = study_design
           )
+          cumulative_setup$config     <- config
+          cumulative_setup$anova_args <- setup_def$anova_args
+          cumulative_setup$ci_level   <- setup_def$ci_level
 
           plot_objects$cumulative_be <- cumulative_setup
         } else {
@@ -460,6 +489,11 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         ))
       }
       
+      if (identical(plot_data$study_design, "parallel")) {
+        return(div(class = "alert alert-info",
+          icon("info-circle"), " Cumulative T/R analysis is not available for parallel designs."))
+      }
+
       if (!is.null(plot_data$error)) {
         return(div(class = "alert alert-danger",
           strong("Error: "), plot_data$error
@@ -472,6 +506,11 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
     # Individual T/R Ratio Plot Tab
     output$be_ci_display <- renderUI({
       req(plot_values$plot_objects)
+
+      if (identical(plot_values$plot_objects$cumulative_be$study_design, "parallel")) {
+        return(div(class = "alert alert-info",
+          icon("info-circle"), " Individual T/R ratios are not available for parallel designs."))
+      }
       
       # Get available parameters from actual data
       available_params <- if (!is.null(plot_values$plot_objects$cumulative_be$analysis_data)) {
@@ -494,7 +533,7 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       div(class = "plot-card",
         div(class = "plot-card-body",
           div(class = "mb-3",
-            p("Individual subject Test/Reference ratios for bioequivalence analysis. Each point represents one subject's T/R ratio. Red dashed lines show bioequivalence limits (80-125%).",
+            p("Individual subject Test/Reference ratios for bioequivalence analysis. Each point represents one subject's T/R ratio. Red dashed lines show the Analysis Setup bioequivalence limits for the selected parameter.",
               style = "color: var(--neutral-600); font-size: 14px; margin-bottom: 15px;")
           ),
           
@@ -826,7 +865,8 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       div(class = "plot-card",
         div(class = "plot-card-body",
           div(class = "mb-3",
-            p("Progressive bioequivalence evaluation as subjects are added sequentially to the analysis. Blue line shows point estimates, black lines show 90% confidence intervals.",
+            p(sprintf("Progressive bioequivalence evaluation as subjects are added sequentially to the analysis. Blue line shows point estimates, black lines show %s%% confidence intervals.",
+                      format(round(plot_data$ci_level %||% 90, 2))),
               style = "color: var(--neutral-600); font-size: 14px; margin-bottom: 15px;")
           ),
           
@@ -857,6 +897,20 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                 actionButton(ns("run_cumulative_analysis"), "Update Plot", 
                             class = "btn btn-primary", icon = icon("sync-alt"))
               )
+            )
+          ),
+          div(class = "row mb-3",
+            column(4,
+              h6("BE Lower Limit (%)", style = "color: var(--navy-primary); font-weight: 600; margin-bottom: 10px;"),
+              numericInput(ns("cumulative_be_lower"), label = NULL,
+                           value = (plot_data$be_limits[1] %||% 0.8) * 100,
+                           min = 1, max = 100, step = 0.01, width = "100%")
+            ),
+            column(4,
+              h6("BE Upper Limit (%)", style = "color: var(--navy-primary); font-weight: 600; margin-bottom: 10px;"),
+              numericInput(ns("cumulative_be_upper"), label = NULL,
+                           value = (plot_data$be_limits[2] %||% 1.25) * 100,
+                           min = 100, max = 1000, step = 0.01, width = "100%")
             )
           ),
           
@@ -932,10 +986,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         
         tryCatch({
           # Create initial simple T/R ratio plot
+          tr_def <- setup_be_defaults(cumulative_setup$config, default_param)
           tr_plot <- create_simple_tr_plot(
             data = cumulative_setup$analysis_data,
             parameter = default_param,
-            subject_order = default_order
+            subject_order = default_order,
+            be_limits = c(tr_def$lower, tr_def$upper)
           )
           
           # Convert to plotly with custom hover
@@ -975,12 +1031,15 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
         
         tryCatch({
           # Perform progressive analysis with default settings
+          default_def <- setup_be_defaults(cumulative_setup$config, default_param)
+          default_limits <- c(default_def$lower, default_def$upper) / 100
           progressive_results <- perform_progressive_be_analysis(
             data = cumulative_setup$analysis_data,
             parameter = default_param,
             subject_order = default_order,
             anova_method = cumulative_setup$anova_method,
-            be_limits = cumulative_setup$be_limits
+            be_limits = default_limits,
+            anova_args = cumulative_setup$anova_args %||% list()
           )
           
           if (!is.null(progressive_results) && nrow(progressive_results) > 0) {
@@ -988,8 +1047,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             cumulative_plot <- create_cumulative_plot(
               cumulative_data = progressive_results,
               parameter = default_param,
-              be_limits = cumulative_setup$be_limits,
-              interactive = TRUE
+              be_limits = default_limits,
+              interactive = TRUE,
+              ci_level = cumulative_setup$ci_level %||% 90
             )
             
             # Update plot output
@@ -1059,6 +1119,15 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
       })
     }
     
+    # Cumulative BE limits default to the Analysis Setup values for the parameter
+    observeEvent(input$cumulative_parameter, {
+      cs <- plot_values$plot_objects$cumulative_be
+      req(cs, is.null(cs$error))
+      d <- setup_be_defaults(cs$config, input$cumulative_parameter)
+      updateNumericInput(session, "cumulative_be_lower", value = d$lower)
+      updateNumericInput(session, "cumulative_be_upper", value = d$upper)
+    })
+
     # Handle cumulative BE analysis run
     observeEvent(input$run_cumulative_analysis, {
       req(input$cumulative_parameter, input$subject_order_type)
@@ -1090,9 +1159,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             if (!is.null(input$custom_subject_order) && nchar(input$custom_subject_order) > 0) {
               # Parse custom order
               custom_order <- trimws(strsplit(input$custom_subject_order, ",")[[1]])
-              custom_order <- as.numeric(custom_order[!is.na(as.numeric(custom_order))])
-              # Validate subjects exist
-              valid_subjects <- intersect(custom_order, available_subjects)
+              # Validate subjects exist (IDs matched as text: numeric or alphanumeric)
+              valid_subjects <- available_subjects[match(custom_order, as.character(available_subjects))]
+              valid_subjects <- unique(valid_subjects[!is.na(valid_subjects)])
               if (length(valid_subjects) > 0) valid_subjects else sort(available_subjects)
             } else {
               sort(available_subjects)
@@ -1104,12 +1173,20 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                          input$cumulative_parameter, paste(subject_order, collapse = ", ")), "DEBUG")
 
         # Perform progressive analysis
+        run_def <- setup_be_defaults(cumulative_setup$config, input$cumulative_parameter)
+        run_lo <- input$cumulative_be_lower
+        run_hi <- input$cumulative_be_upper
+        if (!isTRUE(is.finite(run_lo) && is.finite(run_hi) && run_lo > 0 && run_hi > run_lo)) {
+          run_lo <- run_def$lower; run_hi <- run_def$upper
+        }
+        run_limits <- c(run_lo, run_hi) / 100
         progressive_results <- perform_progressive_be_analysis(
           data = cumulative_setup$analysis_data,
           parameter = input$cumulative_parameter,
           subject_order = subject_order,
           anova_method = cumulative_setup$anova_method,
-          be_limits = cumulative_setup$be_limits
+          be_limits = run_limits,
+          anova_args = cumulative_setup$anova_args %||% list()
         )
         
         if (!is.null(progressive_results) && nrow(progressive_results) > 0) {
@@ -1117,8 +1194,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
           cumulative_plot <- create_cumulative_plot(
             cumulative_data = progressive_results,
             parameter = input$cumulative_parameter,
-            be_limits = cumulative_setup$be_limits,
-            interactive = TRUE
+            be_limits = run_limits,
+            interactive = TRUE,
+            ci_level = cumulative_setup$ci_level %||% 90
           )
           
           # Update plot output
@@ -1201,9 +1279,9 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
             if (!is.null(input$individual_tr_custom_order) && nchar(input$individual_tr_custom_order) > 0) {
               # Parse custom order
               custom_order <- trimws(strsplit(input$individual_tr_custom_order, ",")[[1]])
-              custom_order <- as.numeric(custom_order[!is.na(as.numeric(custom_order))])
-              # Validate subjects exist
-              valid_subjects <- intersect(custom_order, available_subjects)
+              # Validate subjects exist (IDs matched as text: numeric or alphanumeric)
+              valid_subjects <- available_subjects[match(custom_order, as.character(available_subjects))]
+              valid_subjects <- unique(valid_subjects[!is.na(valid_subjects)])
               if (length(valid_subjects) > 0) valid_subjects else sort(available_subjects)
             } else {
               sort(available_subjects)
@@ -1215,10 +1293,12 @@ plots_server <- function(id, be_results, nca_results, analysis_config, uploaded_
                          input$individual_tr_parameter, paste(subject_order, collapse = ", ")), "DEBUG")
 
         # Create simple T/R ratio plot
+        tr_def <- setup_be_defaults(cumulative_setup$config, input$individual_tr_parameter)
         tr_plot <- create_simple_tr_plot(
           data = cumulative_setup$analysis_data,
           parameter = input$individual_tr_parameter,
-          subject_order = subject_order
+          subject_order = subject_order,
+          be_limits = c(tr_def$lower, tr_def$upper)
         )
         
         # Convert to plotly for interactivity with custom hover

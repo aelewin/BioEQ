@@ -305,6 +305,7 @@ results_dashboard_ui <- function(id) {
                 )
               )
             ),
+            uiOutput(ns("outlier_summary")),
             br(),
             fluidRow(
               column(12,

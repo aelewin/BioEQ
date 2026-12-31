@@ -265,8 +265,8 @@ plots_ui <- function(id) {
                 )
               ),
               
-              # Cummulative T/R Ratio Tab
-              tabPanel(tags$span(icon("chart-line"), " Cummulative T/R Ratio"),
+              # Cumulative T/R Ratio Tab
+              tabPanel(tags$span(icon("chart-line"), " Cumulative T/R Ratio"),
                 value = "cumulative_pk",
                 br(),
                 fluidRow(
@@ -299,6 +299,19 @@ plots_ui <- function(id) {
                   column(12,
                     div(class = "plot-display-area",
                       uiOutput(ns("lambda_z_regression_display"))
+                    )
+                  )
+                )
+              ),
+
+              # Outlier Box Plot Tab
+              tabPanel(tags$span(icon("box"), " Outlier Box Plot"),
+                value = "outlier_boxplot",
+                br(),
+                fluidRow(
+                  column(12,
+                    div(class = "plot-display-area",
+                      uiOutput(ns("outlier_boxplot_display"))
                     )
                   )
                 )

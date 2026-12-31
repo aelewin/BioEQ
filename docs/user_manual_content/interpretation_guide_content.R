@@ -148,7 +148,7 @@ generate_regulatory_interpretation <- function(regulatory_standard = "FDA") {
       div(class = "interpretation-section",
         h6("Acceptance Criteria"),
         p("• 90% confidence interval for AUC and Cmax must be within 80.00% - 125.00%"),
-        p("• Based on FDA Guidance for Industry: Bioequivalence Studies"),
+        p("• Based on FDA Guidance for Industry: Statistical Approaches to Establishing Bioequivalence (May 2026 final)"),
         p("• Applies to immediate-release solid oral dosage forms"),
         tags$br()
       ),

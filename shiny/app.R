@@ -162,9 +162,8 @@ tryCatch({
 .source_R("nca_functions.R")
 .source_R("nca_pknca.R")            # PKNCA-backed NCA engine
 .source_R("be_analysis.R")
-.source_R("rsabe_analysis.R")            # RSABE analysis (FDA linearized + ncTOST)
+.source_R("rsabe_analysis.R")        # RSABE analysis (FDA linearized + ncTOST)
 .source_R("simple_anova.R")              # Simple ANOVA using lm()
-.source_R("statistics.R")
 .source_R("utils.R")
 .source_R("missing_data_handling.R")     # Missing data for NCA
 .source_R("carryover_detection.R")
@@ -233,7 +232,7 @@ ui <- dashboardPage(
   dashboardHeader(
     title = span(
       icon("prescription-bottle", style = "margin-right: 8px;"),
-      "BioEQ Analysis Platform"
+      "BioEQ"
     ),
     titleWidth = 280
   ),
@@ -242,9 +241,8 @@ ui <- dashboardPage(
   dashboardSidebar(
     width = 280,
     div(
-      style = "text-align: center; padding: 25px 15px 15px 15px; border-bottom: 2px solid rgba(255,255,255,0.1);",
-      h3("BioEQ", style = "color: white; margin: 8px 0; font-weight: 700; letter-spacing: 1px;"),
-      p("Bioequivalence Analysis Platform", 
+      style = "text-align: center; padding: 15px 15px 12px 15px; border-bottom: 2px solid rgba(255,255,255,0.1);",
+      p("Bioequivalence Analysis Platform",
         style = "color: #e2e8f0; font-size: 13px; margin: 0; font-weight: 500;")
     ),
     sidebarMenu(
@@ -991,22 +989,88 @@ ui <- dashboardPage(
             status = "warning",
             solidHeader = TRUE,
             width = 12,
-            div(style = "display: flex; flex-wrap: wrap; gap: 10px;",
+            div(style = "display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;",
               tags$span(class = "btn btn-default disabled",
                         style = "flex: 1 1 180px; pointer-events: none; opacity: 0.65;",
                         icon("book"), " User Manual ", tags$small("(Coming Soon)")),
-              tags$span(class = "btn btn-default disabled",
-                        style = "flex: 1 1 180px; pointer-events: none; opacity: 0.65;",
-                        icon("video"), " Video Tutorials ", tags$small("(Coming Soon)")),
               tags$a(href = "mailto:support@bioeq.com",
                      class = "btn btn-warning", style = "flex: 1 1 180px;",
-                     icon("envelope"), " Contact Support"),
+                     icon("envelope"), " Contact Support")
+            ),
+            # CSV templates as a fixed 2-column grid, separate from the flex
+            # row above - always exactly 2 columns side by side, regardless
+            # of window width (a flex-wrap layout here would collapse to 1
+            # column on narrow viewports instead of staying 2-up).
+            div(style = "display: grid; grid-template-columns: 1fr 1fr; gap: 10px;",
               downloadButton("download_template", "CSV Template (Concentration-Time)",
                               class = "btn btn-outline-primary",
-                              style = "flex: 1 1 220px;"),
+                              style = "width: 100%; white-space: normal;"),
               downloadButton("download_pk_template", "CSV Template (PK Parameters)",
                               class = "btn btn-outline-primary",
-                              style = "flex: 1 1 220px;")
+                              style = "width: 100%; white-space: normal;")
+            )
+          )
+        ),
+
+        # Tutorials - self-guided SOP-style practice workflows, separate from
+        # both the CSV templates above (empty, structure-only) and the
+        # Validation module's reference datasets (used to prove BioEQ's math
+        # matches published software, not for practice). Housed under
+        # docs/tutorials/, served via the "docs" resource path set up above.
+        #
+        # Each guide button downloads a self-contained copy of that tutorial's
+        # HTML with every screenshot inlined as a base64 data URI (see the
+        # embed script used to generate it) - a real file download (not
+        # in-app navigation) that still opens correctly on its own, with no
+        # dependency on a screenshots/ folder traveling alongside it. If a
+        # tutorial's source HTML is edited, regenerate its standalone bundle
+        # before shipping.
+        fluidRow(
+          box(
+            title = "Tutorials",
+            status = "info",
+            solidHeader = TRUE,
+            width = 12,
+            p("Self-guided practice workflows with a step-by-step guide.",
+              style = "color: #5b6270; font-size: 13px; margin-bottom: 10px;"),
+            # Fixed 2-column grid (guide | dataset), one row per tutorial -
+            # same rationale as the CSV Templates grid above: stays exactly
+            # 2 columns regardless of window width, instead of a flex-wrap
+            # layout where the guide/dataset pairing shifts unpredictably
+            # as items reflow.
+            div(style = "display: grid; grid-template-columns: 2fr 1fr; gap: 10px 14px; align-items: center;",
+              tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
+                     download = "BioEQ_Tutorial_1_2x2_Crossover_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 1: 2x2 Crossover Guide"),
+              tags$a(href = "docs/tutorials/tutorial_1_2x2_crossover/BioEQ_Tutorial1_2x2_Crossover_Data.csv",
+                     download = "BioEQ_Tutorial1_2x2_Crossover_Data.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 1 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial_2_Parallel_Guide.html",
+                     download = "BioEQ_Tutorial_2_Parallel_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 2: Parallel Design Guide"),
+              tags$a(href = "docs/tutorials/tutorial_2_parallel/BioEQ_Tutorial2_Parallel_Data.csv",
+                     download = "BioEQ_Tutorial2_Parallel_Data.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 2 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_3_missing_data/BioEQ_Tutorial_3_Missing_Data_Guide.html",
+                     download = "BioEQ_Tutorial_3_Missing_Data_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 3: Missing Data Guide"),
+              tags$a(href = "docs/tutorials/tutorial_3_missing_data/BioEQ_Tutorial3_2x2_MissingData.csv",
+                     download = "BioEQ_Tutorial3_2x2_MissingData.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 3 Dataset (CSV)"),
+              tags$a(href = "docs/tutorials/tutorial_4_carryover/BioEQ_Tutorial_4_Carryover_Guide.html",
+                     download = "BioEQ_Tutorial_4_Carryover_Guide.html",
+                     class = "btn btn-info", style = "width: 100%; white-space: normal;",
+                     icon("graduation-cap"), " Tutorial 4: Carryover Guide"),
+              tags$a(href = "docs/tutorials/tutorial_4_carryover/BioEQ_Tutorial4_Carryover_Data.csv",
+                     download = "BioEQ_Tutorial4_Carryover_Data.csv",
+                     class = "btn btn-outline-info", style = "width: 100%; white-space: normal;",
+                     icon("download"), " Tutorial 4 Dataset (CSV)")
             )
           )
         ),
@@ -1023,13 +1087,27 @@ ui <- dashboardPage(
             if (file.exists(.bioeq_readme_path)) {
               readme_lines <- readLines(.bioeq_readme_path, warn = FALSE)
               start_idx <- which(grepl("^##\\s+Data Format", readme_lines))[1]
-              if (!is.na(start_idx)) {
-                shiny::markdown(readme_lines[start_idx:length(readme_lines)])
+              readme_lines <- if (!is.na(start_idx)) {
+                readme_lines[start_idx:length(readme_lines)]
               } else {
                 # Heading not found (README restructured) - show the whole
                 # thing rather than silently show nothing.
-                shiny::markdown(readme_lines)
+                readme_lines
               }
+              # Drop the "License", "Authors", and "Documentation" sections
+              # (repo-facing boilerplate, not useful once a user is already
+              # in the app) - each runs from its "##" heading to the next
+              # "##" heading or end of file.
+              heading_idx <- which(grepl("^##\\s", readme_lines))
+              drop <- logical(length(readme_lines))
+              for (h in heading_idx) {
+                if (grepl("^##\\s+(License|Authors|Documentation)\\s*$", readme_lines[h])) {
+                  next_h <- heading_idx[heading_idx > h]
+                  end <- if (length(next_h) > 0) min(next_h) - 1 else length(readme_lines)
+                  drop[h:end] <- TRUE
+                }
+              }
+              div(class = "app-info-readme", shiny::markdown(readme_lines[!drop]))
             } else {
               p(class = "text-muted", "README.md not found.")
             }
@@ -1050,6 +1128,7 @@ server <- function(input, output, session) {
     nca_results = NULL,
     anova_results = NULL,
     be_results = NULL,
+    be_inputs = NULL,
     analysis_config = NULL,
     data_type = NULL,
     data_summary = NULL,
@@ -1164,7 +1243,8 @@ server <- function(input, output, session) {
 
   # Initialize anomaly detection module (uses uploaded data when available)
   anomaly_detection_server("anomaly_detection",
-                            uploaded_data = reactive(values$uploaded_data))
+                            uploaded_data = reactive(values$uploaded_data),
+                            be_inputs = reactive(values$be_inputs))
 
   # Initialize randomization module (autofills from sample_size if available)
   randomization_server("randomization",
@@ -1651,7 +1731,7 @@ server <- function(input, output, session) {
           Point_Estimate_Pct = round(ci$point_estimate, 4),
           CI_Lower_Pct = round(ci$ci_lower, 4),
           CI_Upper_Pct = round(ci$ci_upper, 4),
-          Confidence_Level = ci$confidence_level %||% 90,
+          Confidence_Level = ci$confidence_level %||% (100 * (1 - 2 * (values$analysis_config$alpha_level %||% 0.05))),
           Geometric_Mean_Ratio = round(ci$geometric_mean_ratio %||% (ci$point_estimate / 100), 6),
           BE_Lower_Limit = lower_limit,
           BE_Upper_Limit = upper_limit,
@@ -1724,6 +1804,30 @@ server <- function(input, output, session) {
     }
   )
   
+  # ── Outlier Results: the two outlier tables of the BE Evaluation tab ──
+  output$download_outlier_results <- downloadHandler(
+    filename = function() paste0("outlier_results_", Sys.Date(), ".csv"),
+    content = function(file) {
+      oa <- values$be_results$outlier_analysis
+      meta <- build_metadata("Outlier Results")
+      if (is.null(oa)) {
+        write_export_csv(data.frame(Note = "Outlier detection was not run for this analysis."),
+                         file, meta)
+        return()
+      }
+      meta <- c(meta, paste0("Outlier Fence (x IQR): ", oa$fence))
+      plain <- function(df) {
+        df[] <- lapply(df, function(x) gsub("\u2014|\u2013", "-", x))
+        df
+      }
+      write_export_csv(plain(outlier_summary_table(oa)), file, meta)
+      cat("\nResults without Outlying Subjects\n", file = file, append = TRUE)
+      suppressWarnings(write.table(plain(outlier_excluded_table(oa)), file, sep = ",",
+                                   row.names = FALSE, append = TRUE, quote = TRUE))
+      showNotification("Outlier results exported.", type = "message")
+    }
+  )
+
   # ── 5. Raw Uploaded Data ──
   output$download_raw_data <- downloadHandler(
     filename = function() paste0("raw_uploaded_data_", Sys.Date(), ".csv"),
