@@ -28,7 +28,7 @@ NULL
   use_emoji = TRUE,
   
   # Version info
-  bioeq_version = "1.0.0",
+  bioeq_version = "1.1.0",
   
   # Module settings
   required_modules = c("utils.R", "nca_functions.R", "nca_pknca.R", "be_analysis.R", "plotting.R"),

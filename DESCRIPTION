@@ -1,7 +1,7 @@
 Package: BioEQ
 Type: Package
 Title: Bioequivalence Analysis Platform
-Version: 1.0.0
+Version: 1.1.0
 Authors@R: person("BioEQ", "Development Team", email = "dev@bioeq.org", role = c("aut", "cre"))
 Description: Comprehensive platform for bioequivalence and bioavailability analysis
     including NCA calculations, statistical analysis, and reporting.
