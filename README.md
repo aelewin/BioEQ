@@ -2,7 +2,7 @@
 
 [![R Version](https://img.shields.io/badge/R-%3E%3D%204.4.0-blue.svg)](https://cran.r-project.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.0.0-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/Version-1.1.0-brightgreen.svg)]()
 
 ## Overview
 
@@ -245,4 +245,4 @@ BioEQ Development Team
 
 ---
 
-*Version 1.0.0*
+*Version 1.1.0*

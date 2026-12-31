@@ -264,8 +264,8 @@ ui <- dashboardPage(
     div(
       style = "position: fixed; bottom: 15px; left: 15px; right: 15px; text-align: center; 
                border-top: 1px solid rgba(255,255,255,0.1); padding-top: 15px;",
-      p(paste0("Version ", get_bioeq_config("bioeq_version") %||% "1.0.0"), style = "color: #a0aec0; font-size: 11px; margin: 5px 0; font-weight: 500;"),
-      p("© 2025 BioEQ Team", style = "color: #a0aec0; font-size: 11px; margin: 0; font-weight: 500;")
+      p(paste0("Version ", get_bioeq_config("bioeq_version") %||% "1.1.0"), style = "color: #a0aec0; font-size: 11px; margin: 5px 0; font-weight: 500;"),
+      p("© 2026 BioEQ Team", style = "color: #a0aec0; font-size: 11px; margin: 0; font-weight: 500;")
     )
   ),
   
